@@ -221,6 +221,48 @@ try {
 	if ( false === strpos( $html, 'Autonomous Warehouse Fleet Management' ) ) {
 		throw new RuntimeException( 'Expected rendered project HTML to include title.' );
 	}
+
+	// Verify 3D world merge payload & route wiring.
+	if ( ! method_exists( 'Unfold_Worlds', 'rest_world_file' ) || ! method_exists( 'Unfold_Worlds', 'rest_merge' ) || ! method_exists( 'Unfold_Worlds', 'worker_merged' ) ) {
+		throw new RuntimeException( 'Expected Unfold_Worlds merge handlers to exist.' );
+	}
+	$w_id = wp_insert_post( array( 'post_type' => Unfold_Worlds::WORLD, 'post_status' => 'draft', 'post_title' => 'Smoke World' ) );
+	if ( is_wp_error( $w_id ) || ! $w_id ) {
+		throw new RuntimeException( 'Expected temporary world post creation.' );
+	}
+	try {
+		$d1 = wp_insert_post( array( 'post_type' => Unfold_Worlds::DRIVE, 'post_status' => 'publish', 'post_parent' => $w_id, 'post_title' => 'Drive 1' ) );
+		$d2 = wp_insert_post( array( 'post_type' => Unfold_Worlds::DRIVE, 'post_status' => 'publish', 'post_parent' => $w_id, 'post_title' => 'Drive 2' ) );
+		update_post_meta( $d1, '_unfold_state', 'ready' );
+		update_post_meta( $d2, '_unfold_state', 'ready' );
+		update_post_meta( $d1, '_unfold_placement', 'origin' );
+		update_post_meta( $d2, '_unfold_placement', 'matched' );
+		$w_out = Unfold_Worlds::world_out_dir( $w_id );
+		file_put_contents( $w_out . '/map.bin', str_repeat( "\0", 8 ) );
+		file_put_contents( $w_out . '/map.json', '{"map_points":1}' );
+		$vp = Unfold_Worlds::view_payload( get_post( $w_id ) );
+		if ( empty( $vp['mergedFiles'] ) || false === strpos( $vp['mergedFiles'], '/worlds/' . $w_id . '/file' ) ) {
+			throw new RuntimeException( 'Expected view_payload to expose mergedFiles URL.' );
+		}
+		Unfold_Worlds::queue_merge( $w_id, true );
+		$mclaim = Unfold_Worlds::claim();
+		if ( ! is_array( $mclaim ) || 'merge' !== ( $mclaim['type'] ?? '' ) || (int) $mclaim['world_id'] !== (int) $w_id ) {
+			throw new RuntimeException( 'Expected claim() to return merge job for pending world.' );
+		}
+	} finally {
+		wp_set_current_user( 0 );
+		foreach ( Unfold_Worlds::drives( $w_id ) as $dr ) {
+			Unfold_Worlds::delete_drive( $dr->ID );
+		}
+		wp_delete_post( $w_id, true );
+		$wdir = Unfold_Workflow::private_root() . '/worlds/world-' . absint( $w_id );
+		if ( is_dir( $wdir ) ) {
+			foreach ( new RecursiveIteratorIterator( new RecursiveDirectoryIterator( $wdir, FilesystemIterator::SKIP_DOTS ), RecursiveIteratorIterator::CHILD_FIRST ) as $f ) {
+				$f->isDir() ? rmdir( $f->getPathname() ) : unlink( $f->getPathname() );
+			}
+			rmdir( $wdir );
+		}
+	}
 } finally {
 	wp_set_current_user( 0 );
 	wp_delete_post( $tmp_id, true );

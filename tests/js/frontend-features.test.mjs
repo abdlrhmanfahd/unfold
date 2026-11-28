@@ -338,3 +338,71 @@ test( 'Gallery search, topic filter, and sort order update card visibility clean
 	assert.equal( appended[ 0 ].attrs[ 'data-title' ], 'alpha lidar' );
 	assert.equal( count.textContent, '2 projects' );
 } );
+
+test( '3D worlds panel renders merge controls and dispatches POST /worlds/<id>/merge', async () => {
+	const fetchCalls = [];
+	let clickHandler = null;
+	const root = {
+		innerHTML: '',
+		querySelector: () => null,
+		querySelectorAll: () => [],
+		addEventListener( ev, fn ) {
+			if ( ev === 'click' ) clickHandler = fn;
+		},
+	};
+	const code = fs.readFileSync( new URL( '../../wp-content/plugins/unfold/assets/js/worlds.js', import.meta.url ), 'utf8' );
+	vm.runInNewContext( code, {
+		window: {
+			UNFOLD_WORLDS: {
+				rest: 'http://localhost:8881/rest',
+				nonce: 'n1',
+				worldUrl: 'http://localhost:8881/world/__ID__',
+				workerSeen: 0,
+				now: Math.floor( Date.now() / 1000 ),
+			},
+		},
+		document: {
+			hidden: false,
+			activeElement: null,
+			querySelector: sel => ( sel === '[data-ufw-list]' ? root : null ),
+			addEventListener() {},
+		},
+		fetch: async ( url, opts ) => {
+			fetchCalls.push( { url, opts } );
+			if ( opts.method === 'GET' ) {
+				return {
+					ok: true,
+					text: async () => JSON.stringify( [
+						{
+							id: 137,
+							name: 'Lab building',
+							published: false,
+							url: '',
+							merged: false,
+							mergePending: false,
+							drives: [
+								{ id: 149, name: 'Part 1', state: 'ready', placement: 'origin', summary: { duration_s: 180, path_length_m: 95, map_points: 733346 } },
+								{ id: 150, name: 'Part 2', state: 'ready', placement: 'matched', summary: { duration_s: 180, path_length_m: 81, map_points: 695294, link: { shared_wall_m: 435 } } },
+							],
+						},
+					] ),
+				};
+			}
+			return { ok: true, text: async () => '{}' };
+		},
+		setInterval: () => 0,
+		alert() {},
+	} );
+
+	await new Promise( r => setTimeout( r, 10 ) );
+	assert.match( root.innerHTML, /Merge 3D maps/ );
+	assert.match( root.innerHTML, /data-merge="137"/ );
+	assert.ok( clickHandler );
+
+	clickHandler( { target: { closest: sel => ( sel === '[data-merge]' ? { dataset: { merge: '137' }, disabled: false } : null ) } } );
+	await new Promise( r => setTimeout( r, 10 ) );
+	const mergeCall = fetchCalls.find( c => c.url.endsWith( '/worlds/137/merge' ) );
+	assert.ok( mergeCall, 'Expected POST /worlds/137/merge' );
+	assert.equal( mergeCall.opts.method, 'POST' );
+	assert.deepEqual( JSON.parse( mergeCall.opts.body ), { relink: true } );
+} );

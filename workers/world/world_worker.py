@@ -32,6 +32,7 @@ from map_session import build_map, export_frames  # noqa: E402
 from plan_session import build_plan  # noqa: E402
 from link_session import link  # noqa: E402
 from colour_session import build_colours  # noqa: E402
+from merge_world import merge_world  # noqa: E402
 from mesh_session import build_mesh  # noqa: E402
 
 POLL_S = 5
@@ -75,7 +76,38 @@ def extract_session(zip_path: str, folder: str, dest: str) -> str:
     return dest
 
 
+def handle_merge(site: Site, job: dict) -> None:
+    wid, jid = job["world_id"], job["job_id"]
+    world_out = job["world_out_dir"]
+    drives = job.get("drives", [])
+    print(f"world {wid}: merging {len(drives)} recordings", flush=True)
+    updates = {}
+    placed = []
+    for i, drv in enumerate(drives):
+        d_id, d_out, T, pl = drv["drive_id"], drv["out_dir"], drv["T"], drv.get("placement", "origin")
+        if not os.path.isfile(os.path.join(d_out, "map.bin")):
+            continue
+        if job.get("relink") and i > 0 and pl != "manual" and placed and os.path.isfile(os.path.join(d_out, "plan.bin")):
+            refs = [(p_out, p_T) for p_out, p_T in placed if os.path.isfile(os.path.join(p_out, "plan.bin"))]
+            if refs:
+                res = link(d_out, refs)
+                updates[str(d_id)] = {
+                    "T": res["T"],
+                    "placement": res["placement"],
+                    "link": {k: res[k] for k in ("agree", "shared_wall_m", "heading_deg", "shift_m", "icp_rms_cm")},
+                }
+                T, pl = res["T"], res["placement"]
+        if pl in ("origin", "matched", "manual"):
+            placed.append((d_out, T))
+    merged = merge_world(world_out, placed) if len(placed) >= 2 else None
+    site.call("POST", f"/worker/worlds/{wid}/merged", {"job_id": jid, "merged": merged, "updates": updates})
+    print(f"world {wid}: merged ({len(placed)} recordings)", flush=True)
+
+
 def handle(site: Site, job: dict) -> None:
+    if job.get("type") == "merge":
+        handle_merge(site, job)
+        return
     did, jid = job["drive_id"], job["job_id"]
     last = [0.0]
 
@@ -127,11 +159,26 @@ def handle(site: Site, job: dict) -> None:
                 summary["link"] = {k: res[k] for k in ("agree", "shared_wall_m", "heading_deg", "shift_m", "icp_rms_cm")}
                 if res["placement"] == "matched":
                     T, placement = res["T"], "matched"
+        merged = None
+        world_out = job.get("world_out_dir")
+        if world_out:
+            placed_all = [(o["out_dir"], o["T"]) for o in job.get("others", [])
+                          if o.get("placement", "origin") in ("origin", "matched", "manual")
+                          and os.path.isfile(os.path.join(o["out_dir"], "map.bin"))]
+            if placement in ("origin", "matched", "manual"):
+                placed_all.append((out, T))
+            if len(placed_all) >= 2:
+                try:
+                    progress(98, "merging", True)
+                    merged = merge_world(world_out, placed_all)
+                except Exception as e:  # noqa: BLE001
+                    traceback.print_exc()
+                    merged = {"error": str(e)[:200]}
         progress(99, "placing", True)
         keep = ("session", "scans", "frames", "lidar_height_m", "link", "colour", "map_points", "path_length_m", "duration_s", "floor_z", "tilt_deg", "roll_deg", "icp_rms_cm", "run_s", "extent_m", "mesh")
         site.call("POST", f"/worker/drives/{did}/result", {
             "job_id": jid, "summary": {k: summary.get(k) for k in keep},
-            "T": T, "placement": placement})
+            "T": T, "placement": placement, "merged": merged})
         print(f"recording {did}: ready ({summary['map_points']} map points, {summary['path_length_m']} m)", flush=True)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -165,7 +212,10 @@ def main() -> None:
             handle(site, job)
         except Exception as e:
             traceback.print_exc()
-            site.call("POST", f"/worker/drives/{job['drive_id']}/result", {"job_id": job["job_id"], "error": str(e)[:400]})
+            if job.get("type") == "merge":
+                site.call("POST", f"/worker/worlds/{job['world_id']}/merged", {"job_id": job["job_id"], "error": str(e)[:400]})
+            else:
+                site.call("POST", f"/worker/drives/{job['drive_id']}/result", {"job_id": job["job_id"], "error": str(e)[:400]})
         return
     token = os.environ.get("UNFOLD_WORKER_TOKEN") or read_token_file() or ""
     site = Site(os.environ.get("UNFOLD_SITE", "http://localhost:8881"), token)
@@ -193,7 +243,10 @@ def main() -> None:
             except Exception as e:  # report and keep going
                 traceback.print_exc()
                 try:
-                    site.call("POST", f"/worker/drives/{job['drive_id']}/result", {"job_id": job["job_id"], "error": str(e)[:400]})
+                    if job.get("type") == "merge":
+                        site.call("POST", f"/worker/worlds/{job['world_id']}/merged", {"job_id": job["job_id"], "error": str(e)[:400]})
+                    else:
+                        site.call("POST", f"/worker/drives/{job['drive_id']}/result", {"job_id": job["job_id"], "error": str(e)[:400]})
                 except urllib.error.URLError:
                     pass
             if a.once:

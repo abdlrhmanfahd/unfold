@@ -94,11 +94,14 @@ def normals(tree, pts, k=10):
 
 
 # ---------- ICP ----------
-def icp(src, tree, mp, mn, T0, iters=20):
+def icp(src, tree, mp, mn, T0, iters=20, prior_w=PRIOR_W, maxds=(1.0, 0.5, 0.3)):
     T = T0.copy()
     used = 0
+    r = np.zeros(0, np.float32)
+    i1 = max(3, iters // 4)
+    i2 = max(6, (iters * 3) // 5)
     for it in range(iters):
-        maxd = 1.0 if it < 5 else 0.5 if it < 12 else 0.3
+        maxd = maxds[0] if it < i1 else maxds[1] if it < i2 else maxds[2]
         P = src @ T[:3, :3].T + T[:3, 3]
         d, idx = tree.query(P, distance_upper_bound=maxd)
         ok = np.isfinite(d)
@@ -111,8 +114,9 @@ def icp(src, tree, mp, mn, T0, iters=20):
         J = np.hstack([np.cross(p, n), n])
         H = J.T @ (J * w[:, None])
         b = -J.T @ (w * r)
-        H[3:, 3:] += PRIOR_W * np.eye(3)
-        b[3:] += -PRIOR_W * (T[:3, 3] - T0[:3, 3])
+        if prior_w:
+            H[3:, 3:] += prior_w * np.eye(3)
+            b[3:] += -prior_w * (T[:3, 3] - T0[:3, 3])
         dx = np.linalg.solve(H + 1e-6 * np.eye(6), b)
         dT = np.eye(4)
         dT[:3, :3] = so3_exp(dx[:3])

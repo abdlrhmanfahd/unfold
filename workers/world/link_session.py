@@ -31,8 +31,19 @@ from map_session import icp, normals, voxel  # noqa: E402
 
 COARSE = 0.16          # m, search grid
 ROT_STEP = 1.5         # degrees
-MIN_SHARED_M = 15.0    # metres of shared wall needed to trust a match
-MIN_AGREE = 0.55       # share of B's walls (inside A's seen area) that must land on A's walls
+MIN_SHARED_M = 8.0     # metres of shared wall needed to trust a match
+MIN_AGREE = 0.50       # share of B's walls (inside A's seen area) that must land on A's walls
+
+
+def load_floor_z(out):
+    mp = os.path.join(out, "map.json")
+    if not os.path.isfile(mp):
+        return None
+    try:
+        z = json.load(open(mp)).get("floor_z")
+        return float(z) if z is not None else None
+    except Exception:
+        return None
 
 
 def load_plan(out):
@@ -122,32 +133,59 @@ def link(new_out: str, refs: list, progress=None) -> dict:
     # ambiguity: best score with a clearly different heading
     other = next((b for b in best[1:] if min(abs(b[1] - a), 360 - abs(b[1] - a)) > 10), (0, 0, 0, 0))
 
-    th = math.radians(a)
-    T0 = np.eye(4)
-    T0[:2, :2] = [[math.cos(th), -math.sin(th)], [math.sin(th), math.cos(th)]]
-    T0[:2, 3] = [tx, ty]
+    # Pick distinct top hypotheses so symmetric corridors still have a chance after 3D ICP
+    candidates = []
+    for cand in best:
+        ca, ctx, cty = cand[1], cand[2], cand[3]
+        if any(min(abs(ca - pa), 360 - abs(ca - pa)) <= 10 and math.hypot(ctx - ptx, cty - pty) <= 2.0
+               for _, pa, ptx, pty in candidates):
+            continue
+        candidates.append(cand)
+        if len(candidates) >= 3:
+            break
+
+    # Initialize Z offset from floor elevation difference when available
+    new_fz = load_floor_z(new_out)
+    ref_fzs = []
+    for out, T_ref in refs:
+        rfz = load_floor_z(out)
+        if rfz is not None:
+            ref_fzs.append(rfz + float(T4(T_ref)[2, 3]))
+    tz0 = float(np.median(ref_fzs) - new_fz) if (new_fz is not None and ref_fzs) else 0.0
     say(0.65, "linking")
 
-    # fine: 3D ICP of the new map against the reference maps
-    src = load_map(new_out, 0.2)
+    # fine: unconstrained 3D ICP of the new map against the reference maps
+    src = load_map(new_out, 0.15)
     tree0 = cKDTree(rmap)
     nrm, planar = normals(tree0, rmap)
     mp, mn = rmap[planar], nrm[planar]
     tree = cKDTree(mp)
-    T = T0
-    for _ in range(3):
-        T, used, rms = icp(src, tree, mp, mn, T, iters=25)
-    say(0.95, "linking")
-
-    # check: B's walls inside A's seen area that land on A's walls
     nw_all, _ = load_plan(new_out)
-    q = apply2(T, nw_all)
     known = cKDTree(np.vstack([rw, rf]))
-    inside = known.query(q, distance_upper_bound=0.2)[0] < np.inf
-    on_wall = cKDTree(rw).query(q[inside], distance_upper_bound=0.2)[0] < np.inf
-    agree = float(on_wall.mean()) if inside.any() else 0.0
-    shared_m = float(on_wall.sum()) * 0.08
-    ok = agree >= MIN_AGREE and shared_m >= MIN_SHARED_M
+    rw_tree = cKDTree(rw)
+
+    best_eval = None
+    for idx_c, (c_score, c_a, c_tx, c_ty) in enumerate(candidates):
+        th = math.radians(c_a)
+        T = np.eye(4)
+        T[:2, :2] = [[math.cos(th), -math.sin(th)], [math.sin(th), math.cos(th)]]
+        T[:3, 3] = [c_tx, c_ty, tz0]
+        T, used, rms = icp(src, tree, mp, mn, T, iters=30, prior_w=0.0, maxds=(0.6, 0.3, 0.15))
+        T, used, rms = icp(src, tree, mp, mn, T, iters=20, prior_w=0.0, maxds=(0.25, 0.15, 0.12))
+
+        q = apply2(T, nw_all)
+        inside = known.query(q, distance_upper_bound=0.2)[0] < np.inf
+        on_wall = rw_tree.query(q[inside], distance_upper_bound=0.2)[0] < np.inf if inside.any() else np.zeros(0, bool)
+        agree = float(on_wall.mean()) if len(on_wall) else 0.0
+        shared_m = float(on_wall.sum()) * 0.08
+        ok = agree >= MIN_AGREE and shared_m >= MIN_SHARED_M
+        rank = (1 if ok else 0, round(agree * shared_m, 2), -(rms if math.isfinite(rms) else 999.0))
+        if best_eval is None or rank > best_eval[0]:
+            best_eval = (rank, T, used, rms, agree, shared_m, ok, c_score, c_a, c_tx, c_ty)
+        say(0.70 + 0.25 * (idx_c + 1) / len(candidates), "linking")
+
+    _, T, used, rms, agree, shared_m, ok, score, a, tx, ty = best_eval
+    say(0.95, "linking")
     return {
         "T": [round(float(v), 6) for v in T.ravel()],
         "placement": "matched" if ok else "unaligned",
@@ -156,7 +194,7 @@ def link(new_out: str, refs: list, progress=None) -> dict:
         "shift_m": [round(float(T[0, 3]), 3), round(float(T[1, 3]), 3), round(float(T[2, 3]), 3)],
         "coarse": {"heading_deg": a, "shift_m": [round(tx, 2), round(ty, 2)], "score": round(score, 1),
                    "runner_up": {"heading_deg": other[1], "score": round(other[0], 1)}},
-        "icp_rms_cm": round(rms * 100, 2), "icp_points": used,
+        "icp_rms_cm": round(rms * 100, 2) if math.isfinite(rms) else None, "icp_points": used,
     }
 
 
