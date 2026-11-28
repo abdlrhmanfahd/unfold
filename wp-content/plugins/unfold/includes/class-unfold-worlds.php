@@ -170,8 +170,11 @@ class Unfold_Worlds {
 		return $html;
 	}
 
-	/** Floor plan of the first ready recording, used as the card picture. */
+	/** Floor plan of the merged world if built, else the first ready recording. */
 	public static function cover_url( $world_id ) {
+		if ( is_file( Unfold_Workflow::private_root() . '/worlds/world-' . absint( $world_id ) . '/out/cover.png' ) ) {
+			return add_query_arg( 'name', 'cover.png', rest_url( Unfold_Rest::NS . '/worlds/' . absint( $world_id ) . '/file' ) );
+		}
 		foreach ( self::drives( $world_id ) as $d ) {
 			if ( 'ready' === self::state( $d->ID ) && is_file( self::out_dir( $d->ID ) . '/cover.png' ) ) {
 				return add_query_arg( 'name', 'cover.png', rest_url( Unfold_Rest::NS . '/drives/' . $d->ID . '/file' ) );
@@ -266,6 +269,21 @@ class Unfold_Worlds {
 		return self::drive_dir( $drive_id ) . '/out';
 	}
 
+	public static function world_dir( $world_id ) {
+		$dir = Unfold_Workflow::private_root() . '/worlds/world-' . absint( $world_id );
+		wp_mkdir_p( $dir . '/out' );
+		return $dir;
+	}
+
+	public static function world_out_dir( $world_id ) {
+		return self::world_dir( $world_id ) . '/out';
+	}
+
+	public static function has_merged_map( $world_id ) {
+		$out = Unfold_Workflow::private_root() . '/worlds/world-' . absint( $world_id ) . '/out';
+		return is_file( $out . '/map.bin' ) && is_file( $out . '/map.json' );
+	}
+
 	/** The title as typed (no typographic entities like &#8211;), for JSON that the page escapes itself. */
 	public static function plain_title( $post ) {
 		return html_entity_decode( get_the_title( $post ), ENT_QUOTES | ENT_HTML5, 'UTF-8' );
@@ -322,12 +340,16 @@ class Unfold_Worlds {
 
 	public static function world_payload( $w ) {
 		$pub = self::is_published( $w->ID );
+		$ms  = get_post_meta( $w->ID, '_unfold_merged', true );
 		return array(
-			'id'        => $w->ID,
-			'name'      => self::plain_title( $w ),
-			'published' => $pub,
-			'url'       => $pub ? get_permalink( $w ) : '',
-			'drives'    => array_map( array( __CLASS__, 'drive_payload' ), self::drives( $w->ID ) ),
+			'id'            => $w->ID,
+			'name'          => self::plain_title( $w ),
+			'published'     => $pub,
+			'url'           => $pub ? get_permalink( $w ) : '',
+			'merged'        => self::has_merged_map( $w->ID ),
+			'mergePending'  => (bool) get_post_meta( $w->ID, '_unfold_merge_pending', true ),
+			'mergedSummary' => is_array( $ms ) ? $ms : null,
+			'drives'        => array_map( array( __CLASS__, 'drive_payload' ), self::drives( $w->ID ) ),
 		);
 	}
 
@@ -340,7 +362,12 @@ class Unfold_Worlds {
 				$drives[] = array_intersect_key( $p, array_flip( array( 'id', 'name', 'state', 'T', 'placement', 'files', 'summary' ) ) );
 			}
 		}
-		return array( 'id' => $w->ID, 'name' => self::plain_title( $w ), 'drives' => $drives );
+		return array(
+			'id'          => $w->ID,
+			'name'        => self::plain_title( $w ),
+			'mergedFiles' => self::has_merged_map( $w->ID ) ? rest_url( Unfold_Rest::NS . '/worlds/' . $w->ID . '/file' ) : null,
+			'drives'      => $drives,
+		);
 	}
 
 	private static function can_view_world( $world_id ) {
@@ -376,10 +403,15 @@ class Unfold_Worlds {
 			'permission_callback' => static function ( WP_REST_Request $r ) {
 				return self::can_view_world( (int) wp_get_post_parent_id( (int) $r['id'] ) );
 			} ) );
+		register_rest_route( $ns, '/worlds/(?P<id>\d+)/file', array( 'methods' => 'GET', 'callback' => array( __CLASS__, 'rest_world_file' ), 'args' => $num,
+			'permission_callback' => static function ( WP_REST_Request $r ) {
+				return self::can_view_world( (int) $r['id'] );
+			} ) );
 		register_rest_route( $ns, '/worlds/(?P<id>\d+)/view', array( 'methods' => 'GET', 'callback' => array( __CLASS__, 'rest_view' ), 'args' => $num,
 			'permission_callback' => static function ( WP_REST_Request $r ) {
 				return self::can_view_world( (int) $r['id'] );
 			} ) );
+		register_rest_route( $ns, '/worlds/(?P<id>\d+)/merge', array( 'methods' => 'POST', 'callback' => array( __CLASS__, 'rest_merge' ), 'permission_callback' => $staff, 'args' => $num ) );
 		register_rest_route( $ns, '/worlds/(?P<id>\d+)/rename', array( 'methods' => 'POST', 'callback' => array( __CLASS__, 'rest_rename' ), 'permission_callback' => $staff, 'args' => $num ) );
 		register_rest_route( $ns, '/drives/(?P<id>\d+)/rename', array( 'methods' => 'POST', 'callback' => array( __CLASS__, 'rest_rename' ), 'permission_callback' => $staff, 'args' => $num ) );
 		register_rest_route( $ns, '/worlds/(?P<id>\d+)/publish', array( 'methods' => 'POST', 'callback' => array( __CLASS__, 'rest_publish' ), 'permission_callback' => $staff, 'args' => $num ) );
@@ -389,6 +421,7 @@ class Unfold_Worlds {
 		// Progress and result carry the job id, a random UUID only the site and its worker know; it is checked in job_ok().
 		register_rest_route( $ns, '/worker/drives/(?P<id>\d+)/progress', array( 'methods' => 'POST', 'callback' => array( __CLASS__, 'worker_progress' ), 'permission_callback' => '__return_true', 'args' => $num ) );
 		register_rest_route( $ns, '/worker/drives/(?P<id>\d+)/result', array( 'methods' => 'POST', 'callback' => array( __CLASS__, 'worker_result' ), 'permission_callback' => '__return_true', 'args' => $num ) );
+		register_rest_route( $ns, '/worker/worlds/(?P<id>\d+)/merged', array( 'methods' => 'POST', 'callback' => array( __CLASS__, 'worker_merged' ), 'permission_callback' => '__return_true', 'args' => $num ) );
 	}
 
 	private static function world_or_error( $id ) {
@@ -448,6 +481,27 @@ class Unfold_Worlds {
 			return new WP_Error( 'unfold_empty', __( 'Publish it once at least one recording is ready.', 'unfold' ), array( 'status' => 409 ) );
 		}
 		wp_update_post( array( 'ID' => $w->ID, 'post_status' => $on ? 'publish' : 'draft' ) );
+		return self::world_payload( get_post( $w->ID ) );
+	}
+
+	public static function queue_merge( $world_id, $relink = true ) {
+		update_post_meta( $world_id, '_unfold_merge_pending', $relink ? 'relink' : '1' );
+		update_post_meta( $world_id, '_unfold_merge_job', array( 'id' => wp_generate_uuid4(), 'claimed_at' => 0 ) );
+	}
+
+	public static function rest_merge( WP_REST_Request $r ) {
+		$w = self::world_or_error( $r['id'] );
+		if ( is_wp_error( $w ) ) {
+			return $w;
+		}
+		$ready = array_filter( self::drives( $w->ID ), static function ( $d ) {
+			return 'ready' === self::state( $d->ID ) && 'unaligned' !== (string) get_post_meta( $d->ID, '_unfold_placement', true );
+		} );
+		if ( count( $ready ) < 2 ) {
+			return new WP_Error( 'unfold_merge', __( 'At least two aligned ready recordings are needed to merge.', 'unfold' ), array( 'status' => 409 ) );
+		}
+		self::queue_merge( $w->ID, rest_sanitize_boolean( $r['relink'] ?? true ) );
+		self::launch();
 		return self::world_payload( get_post( $w->ID ) );
 	}
 
@@ -603,7 +657,22 @@ class Unfold_Worlds {
 		$world = (int) $d->post_parent;
 		self::delete_drive( $d->ID );
 		$w = get_post( $world );
-		return $w ? self::world_payload( $w ) : array( 'ok' => true );
+		if ( $w ) {
+			$ready = array_filter( self::drives( $world ), static function ( $x ) {
+				return 'ready' === self::state( $x->ID ) && 'unaligned' !== (string) get_post_meta( $x->ID, '_unfold_placement', true );
+			} );
+			self::rrmdir( self::world_out_dir( $world ) );
+			delete_post_meta( $world, '_unfold_merged' );
+			if ( count( $ready ) >= 2 ) {
+				self::queue_merge( $world, true );
+				self::launch();
+			} else {
+				delete_post_meta( $world, '_unfold_merge_pending' );
+				delete_post_meta( $world, '_unfold_merge_job' );
+			}
+			return self::world_payload( $w );
+		}
+		return array( 'ok' => true );
 	}
 
 	public static function rest_delete_world( WP_REST_Request $r ) {
@@ -624,20 +693,16 @@ class Unfold_Worlds {
 		foreach ( $drives as $d ) {
 			self::delete_drive( $d->ID );
 		}
+		self::rrmdir( Unfold_Workflow::private_root() . '/worlds/world-' . absint( $w->ID ) );
 		wp_delete_post( $w->ID, true );
 		return array( 'ok' => true );
 	}
 
-	public static function rest_file( WP_REST_Request $r ) {
-		$d    = self::drive_or_error( $r['id'] );
-		$name = (string) $r->get_param( 'name' );
-		if ( is_wp_error( $d ) ) {
-			return $d;
-		}
+	private static function serve_out_file( $dir, $name ) {
 		if ( ! preg_match( self::FILE_RE, $name ) ) {
 			return new WP_Error( 'unfold_file', 'Unknown file.', array( 'status' => 404 ) );
 		}
-		$file = self::out_dir( $d->ID ) . '/' . $name;
+		$file = $dir . '/' . $name;
 		if ( ! is_file( $file ) ) {
 			return new WP_Error( 'unfold_file', 'Missing.', array( 'status' => 404 ) );
 		}
@@ -662,6 +727,22 @@ class Unfold_Worlds {
 		header( 'X-Content-Type-Options: nosniff' );
 		readfile( $file ); // phpcs:ignore WordPress.WP.AlternativeFunctions
 		exit;
+	}
+
+	public static function rest_file( WP_REST_Request $r ) {
+		$d = self::drive_or_error( $r['id'] );
+		if ( is_wp_error( $d ) ) {
+			return $d;
+		}
+		return self::serve_out_file( self::out_dir( $d->ID ), (string) $r->get_param( 'name' ) );
+	}
+
+	public static function rest_world_file( WP_REST_Request $r ) {
+		$w = self::world_or_error( $r['id'] );
+		if ( is_wp_error( $w ) ) {
+			return $w;
+		}
+		return self::serve_out_file( self::world_out_dir( $w->ID ), (string) $r->get_param( 'name' ) );
 	}
 
 	/* ---------------------------------------------------------------------
@@ -712,19 +793,65 @@ class Unfold_Worlds {
 					}
 				}
 				return array(
-					'drive_id' => $id,
-					'job_id'   => $job['id'],
-					'world_id' => (int) $d->post_parent,
-					'name'     => self::plain_title( $d ),
-					'session'  => (string) get_post_meta( $id, '_unfold_session', true ), // Folder inside the ZIP ('' = root).
+					'type'          => 'drive',
+					'drive_id'      => $id,
+					'job_id'        => $job['id'],
+					'world_id'      => (int) $d->post_parent,
+					'world_out_dir' => self::world_out_dir( $d->post_parent ),
+					'name'          => self::plain_title( $d ),
+					'session'       => (string) get_post_meta( $id, '_unfold_session', true ), // Folder inside the ZIP ('' = root).
 					// The worker runs on the same machine for now; zip_url is there for a remote one.
-					'zip_path' => self::zip_path( $id ),
-					'zip_url'  => rest_url( Unfold_Rest::NS . '/worker/drives/' . $id . '/zip' ),
-					'out_dir'  => self::out_dir( $id ),
-					'others'   => $others,
-					'site'     => home_url(),
+					'zip_path'      => self::zip_path( $id ),
+					'zip_url'       => rest_url( Unfold_Rest::NS . '/worker/drives/' . $id . '/zip' ),
+					'out_dir'       => self::out_dir( $id ),
+					'others'        => $others,
+					'site'          => home_url(),
 				);
 			}
+		}
+		$merges = get_posts( array(
+			'post_type'   => self::WORLD,
+			'post_status' => array( 'publish', 'draft' ),
+			'numberposts' => 10,
+			'orderby'     => 'date',
+			'order'       => 'ASC',
+			'fields'      => 'ids',
+			'meta_query'  => array( array( 'key' => '_unfold_merge_pending', 'compare' => 'EXISTS' ) ), // phpcs:ignore WordPress.DB.SlowDBQuery
+		) );
+		foreach ( $merges as $wid ) {
+			$job  = get_post_meta( $wid, '_unfold_merge_job', true );
+			$busy = false;
+			foreach ( self::drives( $wid ) as $d ) {
+				if ( in_array( self::state( $d->ID ), array( 'queued', 'processing' ), true ) ) {
+					$busy = true;
+					break;
+				}
+			}
+			if ( $busy || ! is_array( $job ) || ( (int) ( $job['claimed_at'] ?? 0 ) && time() - (int) $job['claimed_at'] < self::CLAIM_TIMEOUT ) ) {
+				continue;
+			}
+			$job['claimed_at'] = time();
+			update_post_meta( $wid, '_unfold_merge_job', $job );
+			$drv_list = array();
+			foreach ( self::drives( $wid ) as $d ) {
+				if ( 'ready' === self::state( $d->ID ) ) {
+					$drv_list[] = array(
+						'drive_id'  => $d->ID,
+						'out_dir'   => self::out_dir( $d->ID ),
+						'T'         => self::transform( $d->ID ),
+						'placement' => (string) get_post_meta( $d->ID, '_unfold_placement', true ),
+					);
+				}
+			}
+			return array(
+				'type'          => 'merge',
+				'world_id'      => $wid,
+				'job_id'        => $job['id'],
+				'world_out_dir' => self::world_out_dir( $wid ),
+				'relink'        => 'relink' === get_post_meta( $wid, '_unfold_merge_pending', true ),
+				'drives'        => $drv_list,
+				'site'          => home_url(),
+			);
 		}
 		return null;
 	}
@@ -759,7 +886,7 @@ class Unfold_Worlds {
 		if ( ! $job ) {
 			return false;
 		}
-		$dir  = self::drive_dir( $job['drive_id'] );
+		$dir  = 'merge' === ( $job['type'] ?? 'drive' ) ? self::world_dir( $job['world_id'] ) : self::drive_dir( $job['drive_id'] );
 		$file = $dir . '/job.json';
 		file_put_contents( $file, wp_json_encode( $job ) ); // phpcs:ignore WordPress.WP.AlternativeFunctions
 		update_option( 'unfold_world_worker_seen', time(), false );
@@ -833,6 +960,49 @@ class Unfold_Worlds {
 		update_post_meta( $id, '_unfold_summary', is_array( $b['summary'] ?? null ) ? $b['summary'] : array() );
 		update_post_meta( $id, '_unfold_progress', array( 'pct' => 100, 'stage' => 'ready', 'at' => time() ) );
 		update_post_meta( $id, '_unfold_state', 'ready' );
+		if ( ! empty( $b['merged'] ) && is_array( $b['merged'] ) && empty( $b['merged']['error'] ) ) {
+			$wid = (int) wp_get_post_parent_id( $id );
+			if ( $wid ) {
+				update_post_meta( $wid, '_unfold_merged', $b['merged'] );
+				delete_post_meta( $wid, '_unfold_merge_pending' );
+			}
+		}
+		self::launch();
+		return array( 'ok' => true );
+	}
+
+	public static function worker_merged( WP_REST_Request $r ) {
+		$wid = (int) $r['id'];
+		$b   = $r->get_json_params();
+		$job = get_post_meta( $wid, '_unfold_merge_job', true );
+		if ( self::WORLD !== get_post_type( $wid ) || ! is_array( $job ) || ! hash_equals( (string) $job['id'], (string) ( $b['job_id'] ?? '' ) ) ) {
+			return new WP_Error( 'unfold_job', 'Merge job not active.', array( 'status' => 409 ) );
+		}
+		update_option( 'unfold_world_worker_seen', time(), false );
+		delete_post_meta( $wid, '_unfold_merge_pending' );
+		delete_post_meta( $wid, '_unfold_merge_job' );
+		if ( ! empty( $b['updates'] ) && is_array( $b['updates'] ) ) {
+			foreach ( $b['updates'] as $did => $u ) {
+				$did = absint( $did );
+				if ( $did && (int) wp_get_post_parent_id( $did ) === $wid ) {
+					if ( ! empty( $u['T'] ) && is_array( $u['T'] ) && 16 === count( $u['T'] ) ) {
+						update_post_meta( $did, '_unfold_T', array_map( 'floatval', $u['T'] ) );
+					}
+					if ( ! empty( $u['placement'] ) ) {
+						update_post_meta( $did, '_unfold_placement', sanitize_key( (string) $u['placement'] ) );
+					}
+					if ( ! empty( $u['link'] ) && is_array( $u['link'] ) ) {
+						$sum = get_post_meta( $did, '_unfold_summary', true );
+						$sum = is_array( $sum ) ? $sum : array();
+						$sum['link'] = $u['link'];
+						update_post_meta( $did, '_unfold_summary', $sum );
+					}
+				}
+			}
+		}
+		if ( ! empty( $b['merged'] ) && is_array( $b['merged'] ) && empty( $b['merged']['error'] ) ) {
+			update_post_meta( $wid, '_unfold_merged', $b['merged'] );
+		}
 		self::launch();
 		return array( 'ok' => true );
 	}

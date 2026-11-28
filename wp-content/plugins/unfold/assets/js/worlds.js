@@ -21,7 +21,7 @@
 	const esc = s => String( s == null ? '' : s ).replace( /[&<>"']/g, c => ( { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ c ] ) );
 	const gb = n => n >= 1073741824 ? ( n / 1073741824 ).toFixed( 2 ) + ' GB' : ( n / 1048576 ).toFixed( 0 ) + ' MB';
 	const STATE = { queued: 'Waiting', processing: 'Building', ready: 'Ready', failed: 'Failed' };
-	const STAGE = { queued: 'Waiting for the worker', unpacking: 'Unpacking the recording', mapping: 'Building the 3D map', frames: 'Preparing camera frames', scans: 'Preparing LiDAR scans', plan: 'Drawing the floor plan', colour: 'Colouring the map from the camera', '3D model': 'Building the clean 3D model', linking: 'Matching it with the other recordings', placing: 'Placing it in the world', ready: 'Ready' };
+	const STAGE = { queued: 'Waiting for the worker', unpacking: 'Unpacking the recording', mapping: 'Building the 3D map', frames: 'Preparing camera frames', scans: 'Preparing LiDAR scans', plan: 'Drawing the floor plan', colour: 'Colouring the map from the camera', '3D model': 'Building the clean 3D model', linking: 'Matching it with the other recordings', merging: 'Merging aligned recordings into one 3D map', placing: 'Placing it in the world', ready: 'Ready' };
 
 	let worlds = [], uploads = {}, workerSeen = C.workerSeen, clockSkew = Date.now() / 1000 - C.now;
 
@@ -67,16 +67,20 @@
 		const busy = w.drives.some( d => d.state === 'queued' || d.state === 'processing' );
 		const seen = Math.max( workerSeen, ...w.drives.map( d => ( d.progress && d.progress.at ) || 0 ) );
 		const idle = Date.now() / 1000 - clockSkew - seen > 60;
+		const placedReady = w.drives.filter( d => d.state === 'ready' && d.placement !== 'unaligned' ).length;
 		return '<article class="ufw-card" data-world="' + w.id + '"><div class="ufw-card-head"><h3>' + esc( w.name ) + '</h3><div class="ufw-card-actions">'
 			+ '<label class="ufw-btn ufw-btn--ghost"' + ( up ? ' aria-disabled="true"' : '' ) + '>Add a recording<input type="file" accept=".zip" class="screen-reader-text" data-upload="' + w.id + '"' + ( up ? ' disabled' : '' ) + '></label>'
+			+ ( placedReady > 1 && ! busy ? '<button type="button" class="ufw-btn ufw-btn--ghost" data-merge="' + w.id + '"' + ( w.mergePending ? ' disabled' : '' ) + '>' + ( w.mergePending ? 'Merging…' : ( w.merged ? 'Rebuild merge' : 'Merge 3D maps' ) ) + '</button>' : '' )
 			+ ( w.published ? '<a class="ufw-live" href="' + esc( w.url ) + '">On the site ↗</a>' : ( ready ? '<button type="button" class="ufw-btn ufw-btn--pub" data-publish="' + w.id + '">Publish</button>' : '' ) )
 			+ ( ready ? '<a class="ufw-btn ufw-btn--go" href="' + esc( C.worldUrl.replace( '__ID__', w.id ) ) + '">Open 3D</a>' : '<button class="ufw-btn ufw-btn--go" type="button" disabled>Open 3D</button>' )
 			+ more( 'World options', ( w.published ? '<button type="button" class="ufw-x ufw-x--plain" data-unpublish="' + w.id + '">Remove from the site</button>' : '' ) + '<button type="button" class="ufw-x ufw-x--plain" data-rename="worlds/' + w.id + '" data-name="' + esc( w.name ) + '">Rename world</button><button type="button" class="ufw-x" data-del-world="' + w.id + '" data-name="' + esc( w.name ) + '"' + ( w.drives.some( d => d.state === 'processing' ) || up ? ' disabled title="A recording is being built or uploaded"' : '' ) + '>Delete world</button>' )
 			+ '</div></div>'
 			+ ( w.drives.length ? w.drives.map( driveRow ).join( '' ) : '<p class="ufw-note">Upload the ZIP of a session folder exactly as it comes off the car (with bag/bag_0.db3 inside).</p>' )
 			+ ( up ? '<p class="ufw-note" data-upload-status>' + esc( up ) + '</p>' : '' )
-			+ ( busy && idle ? '<p class="ufw-note ufw-note--warn">The 3D worker is not running on the lab computer, so recordings wait in line.</p>' : '' )
-			+ ( w.drives.length > 1 ? '<p class="ufw-note">Recordings after the first are placed next to it by matching what both of them saw.</p>' : '' )
+			+ ( ( busy || w.mergePending ) && idle ? '<p class="ufw-note ufw-note--warn">The 3D worker is not running on the lab computer, so recordings wait in line.</p>' : '' )
+			+ ( w.mergePending ? '<p class="ufw-note">Merging aligned recordings into one unified 3D map, floor plan, and solid mesh…</p>' : '' )
+			+ ( placedReady > 1 && w.merged && ! w.mergePending ? '<p class="ufw-note"><span class="ufw-ok">Unified 3D map merged</span> from ' + placedReady + ' recordings' + ( w.mergedSummary && w.mergedSummary.map_points ? ' (' + ( w.mergedSummary.map_points / 1e6 ).toFixed( 2 ) + 'M voxel points)' : '' ) + '.</p>' : '' )
+			+ ( w.drives.length > 1 && ! w.merged && ! w.mergePending ? '<p class="ufw-note">Aligned recordings can be fused into one unified 3D map, floor plan, and solid mesh.</p>' : '' )
 			+ '</article>';
 	}
 
@@ -146,6 +150,11 @@
 			api( 'POST', '/worlds/' + id + '/publish', { on: !! pb } ).then( load ).catch( err => alert( err.message ) );
 			return;
 		}
+		const mg = e.target.closest( '[data-merge]' );
+		if ( mg && ! mg.disabled ) {
+			api( 'POST', '/worlds/' + mg.dataset.merge + '/merge', { relink: true } ).then( load ).catch( err => alert( err.message ) );
+			return;
+		}
 		const dw = e.target.closest( '[data-del-world]' ), dd = e.target.closest( '[data-del-drive]' );
 		if ( dw && ! dw.disabled ) {
 			const w = worlds.find( x => x.id === +dw.dataset.delWorld ), n = w ? w.drives.length : 0;
@@ -168,7 +177,7 @@
 	// Follow the worker while something is building (and the tab is visible).
 	setInterval( () => {
 		if ( document.hidden || Object.keys( uploads ).length || root.querySelector( '.ufw-more[open]' ) ) return;
-		if ( worlds.some( w => w.drives.some( d => d.state === 'queued' || d.state === 'processing' ) ) ) {
+		if ( worlds.some( w => w.mergePending || w.drives.some( d => d.state === 'queued' || d.state === 'processing' ) ) ) {
 			api( 'GET', '/worlds' ).then( w => { worlds = w || []; render(); } ).catch( () => {} );
 		}
 	}, 5000 );

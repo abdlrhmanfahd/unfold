@@ -79,7 +79,7 @@
 	const durOf = d => d.path.t[ d.path.t.length - 1 ];
 	const offsetOf = d => drives.slice( 0, drives.indexOf( d ) ).reduce( ( s, x ) => s + durOf( x ), 0 );
 	const totalDur = () => drives.reduce( ( s, x ) => s + durOf( x ), 0 );
-	let drives = [], active = null, t = 0, duration = 1, playing = false, speed = 1, view = 'chase', last = 0, mode = 'points';
+	let drives = [], mergedWorld = null, active = null, t = 0, duration = 1, playing = false, speed = 1, view = 'chase', last = 0, mode = 'points';
 	const CLEAN_BG = new THREE.Color( 0x15171B );
 	const CLEAN_FOG = new THREE.Fog( 0x1A1E24, 10, 40 );
 	const layers = { ceiling: false, scan: true, camera: true };
@@ -377,16 +377,23 @@
 	function show( m ) {
 		// A recording not placed in the world yet is shown alone (it would sit on top of the others).
 		const alone = active && active.placement === 'unaligned';
+		const useMerged = !! ( mergedWorld && mergedWorld.mapLo && merged && ! alone );
+		const applyVis = ( obj, on ) => {
+			if ( ! obj || ! obj.mapLo ) return;
+			const pts = m === 'points' || ( m === 'camera' && ! obj.camLo );
+			obj.mapLo.visible = on && pts;
+			obj.mapHi.visible = on && pts && layers.ceiling;
+			obj.clean.visible = on && m === 'clean';
+			if ( obj.cutPlane ) obj.cutPlane.constant = layers.ceiling ? 1e6 : obj.cutY;
+			if ( obj.camLo ) { obj.camLo.visible = on && m === 'camera'; obj.camHi.visible = on && m === 'camera' && layers.ceiling; }
+		};
+		if ( mergedWorld ) applyVis( mergedWorld, useMerged );
 		drives.forEach( d => {
-			if ( ! d.mapLo ) return;
-			const on = alone ? d === active : d.placement !== 'unaligned';
-			const pts = m === 'points' || ( m === 'camera' && ! d.camLo );
-			d.mapLo.visible = on && pts; d.mapHi.visible = on && pts && layers.ceiling; d.clean.visible = on && m === 'clean';
-			if ( d.cutPlane ) d.cutPlane.constant = layers.ceiling ? 1e6 : d.cutY;
-			if ( d.camLo ) { d.camLo.visible = on && m === 'camera'; d.camHi.visible = on && m === 'camera' && layers.ceiling; }
+			const on = useMerged ? false : ( alone ? d === active : d.placement !== 'unaligned' );
+			applyVis( d, on );
 			d.trailAll.visible = d.trailDone.visible = d === active;
 		} );
-		const solid = m === 'clean' && drives.some( d => d.meshBuf ), L = solid ? LIGHT.clean : LIGHT.normal;
+		const solid = m === 'clean' && ( ( mergedWorld && mergedWorld.meshBuf ) || drives.some( d => d.meshBuf ) ), L = solid ? LIGHT.clean : LIGHT.normal;
 		scene.background = solid ? CLEAN_SKY : m === 'clean' ? CLEAN_BG : null;
 		scene.fog = solid ? CLEAN_FOG : null;
 		hemi.color.set( L.sky ); hemi.groundColor.set( L.ground ); hemi.intensity = L.hemi; sun.intensity = L.sun;
@@ -436,6 +443,19 @@
 			} );
 	}
 
+	function loadMerged( filesUrl ) {
+		const m = { id: 'merged', files: filesUrl, T: [ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 ], placement: 'origin' };
+		return Promise.all( [ get( m, 'map.json', 'json' ), get( m, 'map.bin' ),
+			get( m, 'plan.json', 'json' ).catch( () => null ), get( m, 'plan.bin' ).catch( () => null ), get( m, 'map_rgb.bin' ).catch( () => null ),
+			get( m, 'mesh.json', 'json' ).catch( () => null ), get( m, 'mesh.bin' ).catch( () => null ) ] )
+			.then( ( [ meta, map, plan, planBuf, rgbBuf, mesh, meshBuf ] ) => {
+				Object.assign( m, { meta, plan, planBuf: plan ? planBuf : null, rgbBuf, mesh, meshBuf: mesh ? meshBuf : null } );
+				buildMap( m, map );
+				return m;
+			} )
+			.catch( () => null );
+	}
+
 	fetch( C.rest + '/worlds/' + C.world + '/view', { credentials: 'same-origin', headers: { 'X-WP-Nonce': C.nonce } } ).then( r => {
 		if ( ! r.ok ) throw new Error( 'HTTP ' + r.status );
 		return r.json();
@@ -443,7 +463,10 @@
 		drives = ( w.drives || [] ).filter( d => d.state === 'ready' );
 		if ( ! drives.length ) { say( 'No recording of this world is ready yet.' ); return; }
 		say( 'Loading the 3D map…' );
-		return Promise.all( drives.map( loadDrive ) ).then( () => {
+		const loaders = drives.map( loadDrive );
+		const mergedPromise = w.mergedFiles ? loadMerged( w.mergedFiles ) : Promise.resolve( null );
+		return Promise.all( [ Promise.all( loaders ), mergedPromise ] ).then( ( [ , m ] ) => {
+			mergedWorld = m;
 			// Recordings play in the order they were recorded on the car, not the order they were uploaded.
 			drives.sort( ( a, b ) => ( a.meta.t0_epoch || 0 ) - ( b.meta.t0_epoch || 0 ) );
 			const maxN = Math.max( 1, ...drives.map( d => ( d.scans && Array.isArray( d.scans.n ) ) ? d.scans.n.reduce( ( m, v ) => ( v > m ? v : m ), 1 ) : 1 ) );

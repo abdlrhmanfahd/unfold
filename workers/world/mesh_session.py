@@ -107,25 +107,27 @@ def scans_from_bundles(out: str):
     return pts, orig
 
 
-def build_mesh(out: str, session: str | None = None, progress=None) -> dict:
+def fuse_scans(out: str, pts, orig, carve_every: int = 2, full: bool = False, progress=None, voxel: float = VOXEL) -> dict:
+    """Fuse world-frame scan bundles/bags into one continuous TSDF mesh in `out`."""
     say = progress or (lambda f, s: None)
     t_start = time.time()
-    full = bool(session) and os.path.isfile(os.path.join(session, "bag", "bag_0.db3"))
-    pts, orig = scans_from_bag(session, out, say) if full else scans_from_bundles(out)
-    carve_every = 6 if full else 2
-
     allp = np.concatenate(pts)
     zlo, zhi = np.percentile(allp[:, 2], [0.3, 99.7])
-    lo = np.array([allp[:, 0].min(), allp[:, 1].min(), zlo], np.float32) - 4 * VOXEL
-    hi = np.array([allp[:, 0].max(), allp[:, 1].max(), zhi], np.float32) + 4 * VOXEL
-    dims = np.ceil((hi - lo) / VOXEL).astype(np.int64) + 1
+    # Keep fused TSDF grid under ~280M voxels even on huge multi-wing worlds.
+    span = np.array([allp[:, 0].max() - allp[:, 0].min(), allp[:, 1].max() - allp[:, 1].min(), zhi - zlo], np.float64)
+    v = float(voxel)
+    while int(np.prod(np.ceil((span + 8 * v) / v) + 1)) > 280_000_000 and v < 0.12:
+        v = round(v + 0.01, 3)
+    lo = np.array([allp[:, 0].min(), allp[:, 1].min(), zlo], np.float32) - 4 * v
+    hi = np.array([allp[:, 0].max(), allp[:, 1].max(), zhi], np.float32) + 4 * v
+    dims = np.ceil((hi - lo) / v).astype(np.int64) + 1
     nvox = int(np.prod(dims))
     del allp
     tsum = np.zeros(nvox, np.float32)
     wsum = np.zeros(nvox, np.uint16)
 
     def vote(X, val):
-        g = np.floor((X - lo) / VOXEL).astype(np.int64)
+        g = np.floor((X - lo) / v).astype(np.int64)
         ok = (g >= 0).all(1) & (g < dims).all(1)
         g, val = g[ok], val[ok]
         key = (g[:, 0] * dims[1] + g[:, 1]) * dims[2] + g[:, 2]
@@ -133,7 +135,7 @@ def build_mesh(out: str, session: str | None = None, progress=None) -> dict:
         tsum[uk] += np.bincount(inv, val, len(uk)).astype(np.float32)
         wsum[uk] = np.minimum(wsum[uk].astype(np.int64) + np.bincount(inv, None, len(uk)), 65000).astype(np.uint16)
 
-    band = np.arange(-TRUNC, TRUNC + 1e-6, VOXEL / 2, dtype=np.float32)   # offsets around the hit
+    band = np.arange(-TRUNC, TRUNC + 1e-6, v / 2, dtype=np.float32)   # offsets around the hit
     nb = len(band)
     for b0 in range(0, len(pts), BATCH):
         P = np.concatenate(pts[b0:b0 + BATCH])
@@ -163,7 +165,15 @@ def build_mesh(out: str, session: str | None = None, progress=None) -> dict:
     cache = os.environ.get("UNFOLD_MESH_CACHE")
     if cache:
         np.savez(cache, tsum=tsum, wsum=wsum, lo=lo, dims=dims, n=len(pts), full=full)
-    return finish(out, tsum, wsum, lo, dims, len(pts), full, t_start, say)
+    return finish(out, tsum, wsum, lo, dims, len(pts), full, t_start, say, voxel=v)
+
+
+def build_mesh(out: str, session: str | None = None, progress=None) -> dict:
+    say = progress or (lambda f, s: None)
+    full = bool(session) and os.path.isfile(os.path.join(session, "bag", "bag_0.db3"))
+    pts, orig = scans_from_bag(session, out, say) if full else scans_from_bundles(out)
+    carve_every = 6 if full else 2
+    return fuse_scans(out, pts, orig, carve_every=carve_every, full=full, progress=say)
 
 
 def vertex_normals(V, F):
@@ -452,7 +462,7 @@ def wall_blocks(V, F, planes, floor_z, solid, lo, dims, path_xy, thick=0.10, gap
     return F, np.concatenate(BV), np.concatenate(BF), len(BV)
 
 
-def bake_ao(V, N, solid, lo, dims, chunk=60_000):
+def bake_ao(V, N, solid, lo, dims, chunk=60_000, voxel=VOXEL):
     """How open the space around each corner is: 16 short rays into the fused cubes. 1 = open, darker in corners."""
     rng = np.random.default_rng(7)
     u, v = rng.random(16), rng.random(16)
@@ -463,7 +473,7 @@ def bake_ao(V, N, solid, lo, dims, chunk=60_000):
     flat = solid.ravel()
 
     def is_solid(X):
-        g = np.floor((X - lo) / VOXEL).astype(np.int64)
+        g = np.floor((X - lo) / voxel).astype(np.int64)
         ok = (g >= 0).all(-1) & (g < dims).all(-1)
         g = np.where(ok[..., None], g, 0)
         return ok & flat[(g[..., 0] * dims[1] + g[..., 1]) * dims[2] + g[..., 2]]
@@ -483,7 +493,7 @@ def bake_ao(V, N, solid, lo, dims, chunk=60_000):
     return ao
 
 
-def finish(out, tsum, wsum, lo, dims, n_scans, full, t_start, say):
+def finish(out, tsum, wsum, lo, dims, n_scans, full, t_start, say, voxel=VOXEL):
     # --- surface: where the average flips sign, only among well-seen cubes
     verts, faces, nv = [], [], 0
     TILE = 150
@@ -512,11 +522,11 @@ def finish(out, tsum, wsum, lo, dims, n_scans, full, t_start, say):
         say(0.8 + 0.1 * b / dims[0], "surface")
     solid = (wsum >= W_MIN) & (tsum < 0)
     del tsum, wsum
-    V = np.concatenate(verts) * VOXEL + lo
+    V = np.concatenate(verts) * voxel + lo
     F = np.concatenate(faces)
 
     # weld the corners where two tiles meet, drop tiny loose bits
-    q = np.round(V / (VOXEL * 0.01)).astype(np.int64)
+    q = np.round(V / (voxel * 0.01)).astype(np.int64)
     _, first, inv = np.unique(q, axis=0, return_index=True, return_inverse=True)
     V, F = V[first], inv.reshape(-1)[F]
     F = F[(F[:, 0] != F[:, 1]) & (F[:, 1] != F[:, 2]) & (F[:, 0] != F[:, 2])]
@@ -583,7 +593,7 @@ def finish(out, tsum, wsum, lo, dims, n_scans, full, t_start, say):
     V, F = V.astype(np.float32), F.astype(np.uint32)
 
     say(0.97, "shading")
-    ao = bake_ao(V, vertex_normals(V, F.astype(np.int64)), solid, lo, dims)
+    ao = bake_ao(V, vertex_normals(V, F.astype(np.int64)), solid, lo, dims, voxel=voxel)
     del solid
 
     # colour every corner from the nearest camera-coloured map point
@@ -610,7 +620,7 @@ def finish(out, tsum, wsum, lo, dims, n_scans, full, t_start, say):
         fh.write(np.round(np.clip(ao, 0, 1) * 255).astype(np.uint8).tobytes())
         fh.write(b"\0" * ((-fh.tell()) % 4))
         fh.write(F.astype("<u4").tobytes())
-    meta = {"nv": int(len(V)), "nt": int(len(F)), "nt_before_simplify": int(raw_nt), "voxel_m": VOXEL,
+    meta = {"nv": int(len(V)), "nt": int(len(F)), "nt_before_simplify": int(raw_nt), "voxel_m": voxel,
             "method": "tsdf", "source": "bag" if full else "scan bundles", "scans": n_scans, "coloured": round(coloured, 3),
             "ao": True, "wall_planes": n_planes, "flattened": {"floor": int(on_floor.sum()), "wall": n_wall},
             "tidy": {"wall_blocks": n_blocks, "lane_cleared_tris": n_lane, "specks_removed": n_specks, "holes_filled": n_holes, "floor_sheet_tris": n_floor_tris},
