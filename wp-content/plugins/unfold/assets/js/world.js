@@ -13,6 +13,157 @@
  */
 ( function () {
 	'use strict';
+
+	/* ---------- Interactive QCar 2 Drive Kinematics, Wall Collision & 2D LiDAR ---------- */
+	const DRIVE = {
+		maxFwd: 2.2,
+		maxRev: -1.1,
+		accel: 3.2,
+		brake: 5.5,
+		drag: 1.8,
+		maxSteer: 0.52,
+		steerRate: 3.4,
+		wheelbase: 0.26,
+		radius: 0.20,
+		lidarHeight: 0.31,
+	};
+
+	function normalizeAngle( a ) {
+		while ( a > Math.PI ) a -= 2 * Math.PI;
+		while ( a < -Math.PI ) a += 2 * Math.PI;
+		return a;
+	}
+
+	function buildNavGrid( plan, buf, T ) {
+		if ( ! plan || ! buf || ! plan.W || ! plan.H ) return null;
+		const W = plan.W, H = plan.H, len = W * H;
+		const st = new Uint8Array( buf, 0, len );
+		const fz = buf.byteLength >= len + 2 * len ? new Int16Array( buf.slice( len, len + 2 * len ) ) : null;
+		const m = Array.isArray( T ) && T.length === 16 ? T : [ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 ];
+		// World = R2 * Local + t2 -> Local = R2^T * (World - t2) (2D rigid transform + z shift)
+		return {
+			x0: plan.x0, y0: plan.y0, cell: plan.cell, W, H, st, fz,
+			r00: m[ 0 ], r01: m[ 1 ], tx: m[ 3 ],
+			r10: m[ 4 ], r11: m[ 5 ], ty: m[ 7 ],
+			tz: m[ 11 ],
+		};
+	}
+
+	function sampleGrid( grids, wx, wy ) {
+		let floorZ = null, sawFloor = false;
+		for ( let g = 0; g < grids.length; g++ ) {
+			const G = grids[ g ];
+			if ( ! G ) continue;
+			const dx = wx - G.tx, dy = wy - G.ty;
+			const lx = G.r00 * dx + G.r10 * dy;
+			const ly = G.r01 * dx + G.r11 * dy;
+			const ci = Math.floor( ( lx - G.x0 ) / G.cell );
+			const cj = Math.floor( ( ly - G.y0 ) / G.cell );
+			if ( ci < 0 || ci >= G.W || cj < 0 || cj >= G.H ) continue;
+			const idx = cj * G.W + ci;
+			const s = G.st[ idx ];
+			if ( s === 2 ) return { state: 2, floorZ: G.fz ? G.fz[ idx ] / 100 + G.tz : floorZ };
+			if ( s === 1 ) {
+				sawFloor = true;
+				if ( G.fz && floorZ === null ) floorZ = G.fz[ idx ] / 100 + G.tz;
+			}
+		}
+		return { state: sawFloor ? 1 : 0, floorZ };
+	}
+
+	function hitsWall( grids, wx, wy, radius ) {
+		if ( ! grids || ! grids.length ) return false;
+		const r = radius != null ? radius : DRIVE.radius;
+		if ( sampleGrid( grids, wx, wy ).state === 2 ) return true;
+		for ( let k = 0; k < 8; k++ ) {
+			const a = k * Math.PI / 4;
+			if ( sampleGrid( grids, wx + r * Math.cos( a ), wy + r * Math.sin( a ) ).state === 2 ) return true;
+		}
+		return false;
+	}
+
+	function stepDrive( state, input, dt, grids ) {
+		const h = Math.min( 0.05, Math.max( 0.001, dt || 0.016 ) );
+		const throttle = Math.max( -1, Math.min( 1, input.throttle || 0 ) );
+		const steerIn = Math.max( -1, Math.min( 1, input.steer || 0 ) );
+		const brake = !! input.brake;
+
+		let v = state.v || 0;
+		if ( brake ) {
+			if ( Math.abs( v ) <= DRIVE.brake * h ) v = 0;
+			else v -= Math.sign( v ) * DRIVE.brake * h;
+		} else if ( throttle > 0 ) {
+			const acc = v < 0 ? DRIVE.brake : DRIVE.accel;
+			v = Math.min( DRIVE.maxFwd, v + throttle * acc * h );
+		} else if ( throttle < 0 ) {
+			const acc = v > 0 ? DRIVE.brake : DRIVE.accel;
+			v = Math.max( DRIVE.maxRev, v + throttle * acc * h );
+		} else {
+			if ( Math.abs( v ) <= DRIVE.drag * h ) v = 0;
+			else v -= Math.sign( v ) * DRIVE.drag * h;
+		}
+
+		const targetSteer = steerIn * DRIVE.maxSteer;
+		const maxDelta = DRIVE.steerRate * h;
+		let steer = state.steer || 0;
+		if ( Math.abs( targetSteer - steer ) <= maxDelta ) steer = targetSteer;
+		else steer += Math.sign( targetSteer - steer ) * maxDelta;
+
+		// Ackermann turning; allow low-speed responsive yaw so keyboard nudges feel natural
+		const omega = Math.abs( v ) > 0.02 ? ( v / DRIVE.wheelbase ) * Math.tan( steer ) : 0;
+		const yaw = normalizeAngle( ( state.yaw || 0 ) + omega * h );
+		const midYaw = ( state.yaw || 0 ) + omega * h * 0.5;
+		const nx = state.x + v * Math.cos( midYaw ) * h;
+		const ny = state.y + v * Math.sin( midYaw ) * h;
+
+		let x = state.x, y = state.y, blocked = false;
+		if ( ! hitsWall( grids, nx, ny ) ) {
+			x = nx; y = ny;
+		} else {
+			blocked = true;
+			if ( ! hitsWall( grids, nx, y ) ) { x = nx; v *= 0.65; }
+			else if ( ! hitsWall( grids, x, ny ) ) { y = ny; v *= 0.65; }
+			else v = 0;
+		}
+
+		const cellInfo = grids && grids.length ? sampleGrid( grids, x, y ) : { state: 0, floorZ: null };
+		const z = cellInfo.floorZ !== null ? cellInfo.floorZ : ( state.z != null ? state.z : -0.3 );
+		const stepDist = Math.hypot( x - state.x, y - state.y );
+		return {
+			x, y, z, yaw, v, steer, omega, blocked,
+			dist: ( state.dist || 0 ) + stepDist,
+		};
+	}
+
+	function castLidar2D( grids, wx, wy, floorZ, nRays, maxRange ) {
+		const rays = nRays || 180;
+		const range = maxRange || 10.0;
+		const out = new Float32Array( 3 * rays );
+		if ( ! grids || ! grids.length ) return { points: out, count: 0 };
+		const step = 0.08, zHit = ( floorZ != null ? floorZ : -0.3 ) + DRIVE.lidarHeight;
+		let count = 0;
+		for ( let k = 0; k < rays; k++ ) {
+			const a = ( k / rays ) * Math.PI * 2;
+			const dx = Math.cos( a ), dy = Math.sin( a );
+			for ( let d = 0.28; d <= range; d += step ) {
+				const rx = wx + dx * d, ry = wy + dy * d;
+				const s = sampleGrid( grids, rx, ry );
+				if ( s.state === 2 ) {
+					out[ 3 * count ] = rx;
+					out[ 3 * count + 1 ] = ry;
+					out[ 3 * count + 2 ] = ( s.floorZ !== null ? s.floorZ : ( floorZ != null ? floorZ : -0.3 ) ) + DRIVE.lidarHeight;
+					count++;
+					break;
+				}
+			}
+		}
+		return { points: out, count, fallbackZ: zHit };
+	}
+
+	window.UnfoldWorldDrive = {
+		DRIVE, normalizeAngle, buildNavGrid, sampleGrid, hitsWall, stepDrive, castLidar2D,
+	};
+
 	const C = window.UNFOLD_WORLDS;
 	const root = document.querySelector( '[data-ufw-sim]' );
 	if ( ! C || ! root || ! window.THREE || ! window.UnfoldQCar ) return;
@@ -80,10 +231,127 @@
 	const offsetOf = d => drives.slice( 0, drives.indexOf( d ) ).reduce( ( s, x ) => s + durOf( x ), 0 );
 	const totalDur = () => drives.reduce( ( s, x ) => s + durOf( x ), 0 );
 	let drives = [], mergedWorld = null, active = null, t = 0, duration = 1, playing = false, speed = 1, view = 'chase', last = 0, mode = 'points';
+	let simMode = 'replay', driveState = null, driveSpawn = null, lastDriveTrailPt = null, driveTrailCount = 0;
+	const MAX_DRIVE_TRAIL = 4000;
+	const driveTrailBuf = new Float32Array( 3 * MAX_DRIVE_TRAIL );
+	const driveTrailGeo = new THREE.BufferGeometry();
+	driveTrailGeo.setAttribute( 'position', new THREE.BufferAttribute( driveTrailBuf, 3 ) );
+	driveTrailGeo.setDrawRange( 0, 0 );
+	const driveTrailLine = new THREE.Line( driveTrailGeo, new THREE.LineBasicMaterial( { color: 0x12B39C } ) );
+	driveTrailLine.frustumCulled = false; driveTrailLine.visible = false;
+	scene.add( driveTrailLine );
+	const drivePadEl = $( '.ufw-drivepad' ), resetBtn = root.querySelector( '[data-drive-reset]' );
+	const heldKeys = new Set(), heldPads = new Set();
 	const CLEAN_BG = new THREE.Color( 0x15171B );
 	const CLEAN_FOG = new THREE.Fog( 0x1A1E24, 10, 40 );
 	const layers = { ceiling: false, scan: true, camera: true };
 	const camPos = new THREE.Vector3( -3, 2, 0 ), camLook = new THREE.Vector3();
+
+	function activeNavGrids() {
+		const alone = active && active.placement === 'unaligned';
+		if ( ! alone && merged && mergedWorld && mergedWorld.navGrid ) return [ mergedWorld.navGrid ];
+		if ( alone && active.navGrid ) return [ active.navGrid ];
+		return drives.filter( d => d.placement !== 'unaligned' && d.navGrid ).map( d => d.navGrid );
+	}
+
+	function worldPoseAt( d, s ) {
+		const p = pose( d, s ), gz = groundAt( d, p.i ), T = d.T;
+		return {
+			x: T[ 0 ] * p.x + T[ 1 ] * p.y + T[ 2 ] * gz + T[ 3 ],
+			y: T[ 4 ] * p.x + T[ 5 ] * p.y + T[ 6 ] * gz + T[ 7 ],
+			z: T[ 8 ] * p.x + T[ 9 ] * p.y + T[ 10 ] * gz + T[ 11 ],
+			yaw: normalizeAngle( p.yaw + Math.atan2( T[ 4 ], T[ 0 ] ) ),
+		};
+	}
+
+	function pushDriveTrail( x, y, z ) {
+		if ( driveTrailCount >= MAX_DRIVE_TRAIL ) return;
+		if ( lastDriveTrailPt && Math.hypot( x - lastDriveTrailPt[ 0 ], y - lastDriveTrailPt[ 1 ] ) < 0.14 ) return;
+		driveTrailBuf[ 3 * driveTrailCount ] = x;
+		driveTrailBuf[ 3 * driveTrailCount + 1 ] = z + 0.025;
+		driveTrailBuf[ 3 * driveTrailCount + 2 ] = -y;
+		driveTrailCount++;
+		lastDriveTrailPt = [ x, y ];
+		driveTrailGeo.attributes.position.needsUpdate = true;
+		driveTrailGeo.setDrawRange( 0, driveTrailCount );
+	}
+
+	function syncDriveFrame() {
+		if ( ! driveState ) return;
+		car.position.set( driveState.x, driveState.z, -driveState.y );
+		car.rotation.set( 0, driveState.yaw, 0 );
+		hudSpeed.textContent = Math.abs( driveState.v ).toFixed( 2 ) + ' m/s' + ( driveState.v < -0.05 ? ' R' : '' );
+		hudTurn.textContent = ( ( driveState.omega || 0 ) * 180 / Math.PI ).toFixed( 0 ) + ' °/s turn';
+		pushDriveTrail( driveState.x, driveState.y, driveState.z );
+		if ( scanObj && layers.scan ) {
+			const res = castLidar2D( activeNavGrids(), driveState.x, driveState.y, driveState.z, 180, 10.0 );
+			const geo = scanObj.geometry, P = geo.attributes.position.array, m = Math.min( res.count, Math.floor( P.length / 3 ) );
+			for ( let k = 0; k < m * 3; k++ ) P[ k ] = res.points[ k ];
+			geo.attributes.position.needsUpdate = true;
+			geo.setDrawRange( 0, m );
+			scanObj.matrix.copy( B );
+			scanObj.matrixWorldNeedsUpdate = true;
+		}
+	}
+
+	function spawnDrive( d, s ) {
+		const wp = worldPoseAt( d, s || 0 );
+		driveSpawn = { x: wp.x, y: wp.y, z: wp.z, yaw: wp.yaw, v: 0, steer: 0, omega: 0, dist: 0 };
+		driveState = Object.assign( {}, driveSpawn );
+		driveTrailCount = 0; lastDriveTrailPt = null;
+		driveTrailGeo.setDrawRange( 0, 0 );
+		syncDriveFrame();
+		placeCamera( true );
+	}
+
+	function resetDrive() {
+		if ( ! driveSpawn ) return;
+		driveState = Object.assign( {}, driveSpawn );
+		driveTrailCount = 0; lastDriveTrailPt = null;
+		driveTrailGeo.setDrawRange( 0, 0 );
+		syncDriveFrame();
+		placeCamera( true );
+		draw();
+	}
+
+	function readDriveInput() {
+		const fwd = heldKeys.has( 'KeyW' ) || heldKeys.has( 'ArrowUp' ) || heldPads.has( 'fwd' );
+		const rev = heldKeys.has( 'KeyS' ) || heldKeys.has( 'ArrowDown' ) || heldPads.has( 'rev' );
+		const left = heldKeys.has( 'KeyA' ) || heldKeys.has( 'ArrowLeft' ) || heldPads.has( 'left' );
+		const right = heldKeys.has( 'KeyD' ) || heldKeys.has( 'ArrowRight' ) || heldPads.has( 'right' );
+		if ( drivePadEl ) {
+			const map = { fwd, rev, left, right };
+			drivePadEl.querySelectorAll( '[data-pad]' ).forEach( b => b.classList.toggle( 'is-active', !! map[ b.dataset.pad ] ) );
+		}
+		return {
+			throttle: ( fwd ? 1 : 0 ) - ( rev ? 1 : 0 ),
+			steer: ( left ? 1 : 0 ) - ( right ? 1 : 0 ),
+			brake: heldKeys.has( 'Space' ),
+		};
+	}
+
+	function setSimMode( nextMode ) {
+		if ( nextMode === simMode ) return;
+		simMode = nextMode;
+		const isDrive = simMode === 'drive';
+		root.classList.toggle( 'is-drive', isDrive );
+		root.querySelectorAll( '[data-sim-mode]' ).forEach( b => b.setAttribute( 'aria-pressed', b.dataset.simMode === simMode ? 'true' : 'false' ) );
+		if ( drivePadEl ) drivePadEl.hidden = ! isDrive;
+		if ( resetBtn ) resetBtn.hidden = ! isDrive;
+		if ( isDrive ) {
+			setPlaying( false );
+			inset.hidden = true;
+			if ( view === 'free' ) setView( 'chase' );
+			if ( active ) spawnDrive( active, t );
+			last = performance.now();
+			draw();
+		} else {
+			heldKeys.clear(); heldPads.clear();
+			readDriveInput();
+			shownFrame = shownScan = -1;
+			if ( active ) activate( active );
+		}
+	}
 
 	function matrixFor( d ) {
 		const T = d.T, M = new THREE.Matrix4().set( T[ 0 ], T[ 1 ], T[ 2 ], T[ 3 ], T[ 4 ], T[ 5 ], T[ 6 ], T[ 7 ], T[ 8 ], T[ 9 ], T[ 10 ], T[ 11 ], T[ 12 ], T[ 13 ], T[ 14 ], T[ 15 ] );
@@ -359,7 +627,11 @@
 	function loop( now ) {
 		requestAnimationFrame( loop );
 		if ( ! active || document.hidden || ! holder.clientWidth || ! holder.clientHeight ) { last = now; return; }
-		if ( playing ) {
+		const dt = Math.min( 0.05, Math.max( 0.001, ( now - last ) / 1000 ) );
+		if ( simMode === 'drive' && driveState ) {
+			driveState = stepDrive( driveState, readDriveInput(), dt, activeNavGrids() );
+			syncDriveFrame();
+		} else if ( playing ) {
 			t += Math.min( 0.1, ( now - last ) / 1000 ) * speed;
 			if ( t >= duration ) {
 				// "All": carry on with the next recording (in recording order) as if it were one drive
@@ -391,8 +663,9 @@
 		drives.forEach( d => {
 			const on = useMerged ? false : ( alone ? d === active : d.placement !== 'unaligned' );
 			applyVis( d, on );
-			d.trailAll.visible = d.trailDone.visible = d === active;
+			d.trailAll.visible = d.trailDone.visible = simMode !== 'drive' && d === active;
 		} );
+		driveTrailLine.visible = simMode === 'drive';
 		const solid = m === 'clean' && ( ( mergedWorld && mergedWorld.meshBuf ) || drives.some( d => d.meshBuf ) ), L = solid ? LIGHT.clean : LIGHT.normal;
 		scene.background = solid ? CLEAN_SKY : m === 'clean' ? CLEAN_BG : null;
 		scene.fog = solid ? CLEAN_FOG : null;
@@ -423,8 +696,9 @@
 		active = d; duration = durOf( d ); t = Math.min( t, duration );
 		slider.max = ( merged ? totalDur() : duration ).toFixed( 2 ); shownFrame = shownScan = -1;
 		drivesEl.querySelectorAll( 'button' ).forEach( b => b.setAttribute( 'aria-pressed', ( merged ? b.dataset.drive === 'all' : +b.dataset.drive === d.id ) ? 'true' : 'false' ) );
-		inset.hidden = ! d.frames || ! layers.camera;
+		inset.hidden = simMode === 'drive' || ! d.frames || ! layers.camera;
 		say( d.placement === 'unaligned' ? 'This recording is not placed in the world yet, so it is shown on its own.' : '' );
+		if ( simMode === 'drive' ) { spawnDrive( d, 0 ); draw(); return; }
 		update(); placeCamera( true ); draw();
 	}
 
@@ -435,7 +709,7 @@
 			get( d, 'plan.json', 'json' ).catch( () => null ), get( d, 'plan.bin' ).catch( () => null ), get( d, 'map_rgb.bin' ).catch( () => null ),
 			get( d, 'mesh.json', 'json' ).catch( () => null ), get( d, 'mesh.bin' ).catch( () => null ) ] )
 			.then( ( [ meta, path, map, frames, scans, plan, planBuf, rgbBuf, mesh, meshBuf ] ) => {
-				Object.assign( d, { meta, path, frames, scans, plan, planBuf: plan ? planBuf : null, rgbBuf, mesh, meshBuf: mesh ? meshBuf : null } );
+				Object.assign( d, { meta, path, frames, scans, plan, planBuf: plan ? planBuf : null, navGrid: plan ? buildNavGrid( plan, planBuf, d.T ) : null, rgbBuf, mesh, meshBuf: mesh ? meshBuf : null } );
 				buildMap( d, map ); buildTrail( d );
 				if ( frames ) d.frameChunk = chunkLoader( d, 'frames', frames.chunks );
 				if ( scans ) d.scanChunk = chunkLoader( d, 'scans', scans.chunks );
@@ -449,7 +723,7 @@
 			get( m, 'plan.json', 'json' ).catch( () => null ), get( m, 'plan.bin' ).catch( () => null ), get( m, 'map_rgb.bin' ).catch( () => null ),
 			get( m, 'mesh.json', 'json' ).catch( () => null ), get( m, 'mesh.bin' ).catch( () => null ) ] )
 			.then( ( [ meta, map, plan, planBuf, rgbBuf, mesh, meshBuf ] ) => {
-				Object.assign( m, { meta, plan, planBuf: plan ? planBuf : null, rgbBuf, mesh, meshBuf: mesh ? meshBuf : null } );
+				Object.assign( m, { meta, plan, planBuf: plan ? planBuf : null, navGrid: plan ? buildNavGrid( plan, planBuf, m.T ) : null, rgbBuf, mesh, meshBuf: mesh ? meshBuf : null } );
 				buildMap( m, map );
 				return m;
 			} )
@@ -469,7 +743,7 @@
 			mergedWorld = m;
 			// Recordings play in the order they were recorded on the car, not the order they were uploaded.
 			drives.sort( ( a, b ) => ( a.meta.t0_epoch || 0 ) - ( b.meta.t0_epoch || 0 ) );
-			const maxN = Math.max( 1, ...drives.map( d => ( d.scans && Array.isArray( d.scans.n ) ) ? d.scans.n.reduce( ( m, v ) => ( v > m ? v : m ), 1 ) : 1 ) );
+			const maxN = Math.max( 180, ...drives.map( d => ( d.scans && Array.isArray( d.scans.n ) ) ? d.scans.n.reduce( ( m, v ) => ( v > m ? v : m ), 1 ) : 1 ) );
 			const g = new THREE.BufferGeometry(); g.setAttribute( 'position', new THREE.BufferAttribute( new Float32Array( 3 * maxN ), 3 ) ); g.setDrawRange( 0, 0 );
 			scanObj = new THREE.Points( g, new THREE.PointsMaterial( { color: 0x5EEAD4, size: ( narrow() ? 2.4 : 3 ) * Math.min( window.devicePixelRatio || 1, 2 ), sizeAttenuation: false, transparent: true, opacity: 0.95, depthWrite: false } ) );
 			scanObj.matrixAutoUpdate = false; scanObj.frustumCulled = false; scene.add( scanObj );
@@ -496,12 +770,25 @@
 	} ) );
 	root.querySelectorAll( '[data-view]' ).forEach( b => b.addEventListener( 'click', () => setView( b.dataset.view ) ) );
 	root.querySelectorAll( '[data-mode]' ).forEach( b => b.addEventListener( 'click', () => setMode( b.dataset.mode ) ) );
+	root.querySelectorAll( '[data-sim-mode]' ).forEach( b => b.addEventListener( 'click', () => setSimMode( b.dataset.simMode ) ) );
+	if ( resetBtn ) resetBtn.addEventListener( 'click', resetDrive );
+	if ( drivePadEl ) {
+		drivePadEl.querySelectorAll( '[data-pad]' ).forEach( b => {
+			const pad = b.dataset.pad;
+			const press = e => { e.preventDefault(); heldPads.add( pad ); readDriveInput(); };
+			const release = () => { heldPads.delete( pad ); readDriveInput(); };
+			b.addEventListener( 'pointerdown', press );
+			b.addEventListener( 'pointerup', release );
+			b.addEventListener( 'pointercancel', release );
+			b.addEventListener( 'pointerleave', release );
+		} );
+	}
 	root.querySelectorAll( '[data-layer]' ).forEach( b => b.addEventListener( 'click', () => {
 		const k = b.dataset.layer; layers[ k ] = ! layers[ k ]; b.setAttribute( 'aria-pressed', layers[ k ] ? 'true' : 'false' );
 		if ( k === 'ceiling' ) show( mode === 'split' ? 'points' : mode );
 		if ( k === 'scan' && scanObj ) { scanObj.visible = layers.scan; shownScan = -1; }
-		if ( k === 'camera' ) { inset.hidden = ! layers.camera || ! ( active && active.frames ); shownFrame = -1; }
-		update();
+		if ( k === 'camera' ) { inset.hidden = simMode === 'drive' || ! layers.camera || ! ( active && active.frames ); shownFrame = -1; }
+		if ( simMode === 'drive' ) syncDriveFrame(); else update();
 	} ) );
 	drivesEl.addEventListener( 'click', e => {
 		const b = e.target.closest( '[data-drive]' ); if ( ! b ) return;
@@ -518,8 +805,21 @@
 		page.querySelectorAll( '[data-panel-body]' ).forEach( x => { x.hidden = x.dataset.panelBody !== want; } );
 		if ( want !== 'sim' ) setPlaying( false ); else size();
 	} ) );
+	const DRIVE_CODES = new Set( [ 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space' ] );
 	document.addEventListener( 'keydown', e => {
-		if ( document.hidden || ! holder.clientWidth || e.target.closest( 'input, textarea, select, button, a' ) ) return;
+		if ( document.hidden || ! holder.clientWidth || e.target.closest( 'input, textarea, select' ) ) return;
+		if ( simMode === 'drive' ) {
+			if ( DRIVE_CODES.has( e.code ) ) { e.preventDefault(); heldKeys.add( e.code ); readDriveInput(); return; }
+			if ( e.code === 'KeyR' ) { e.preventDefault(); resetDrive(); return; }
+			return;
+		}
+		if ( e.target.closest( 'button, a' ) ) return;
 		if ( e.code === 'Space' ) { e.preventDefault(); setPlaying( ! playing ); }
+	} );
+	document.addEventListener( 'keyup', e => {
+		if ( heldKeys.has( e.code ) ) { heldKeys.delete( e.code ); readDriveInput(); }
+	} );
+	window.addEventListener( 'blur', () => {
+		if ( heldKeys.size || heldPads.size ) { heldKeys.clear(); heldPads.clear(); readDriveInput(); }
 	} );
 }() );

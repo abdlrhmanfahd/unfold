@@ -249,6 +249,10 @@ try {
 		if ( ! is_array( $mclaim ) || 'merge' !== ( $mclaim['type'] ?? '' ) || (int) $mclaim['world_id'] !== (int) $w_id ) {
 			throw new RuntimeException( 'Expected claim() to return merge job for pending world.' );
 		}
+		$sim_html = Unfold_Worlds::sim_markup( $w_id, true );
+		if ( false === strpos( $sim_html, 'data-sim-mode="drive"' ) || false === strpos( $sim_html, 'ufw-drivepad' ) || false === strpos( $sim_html, 'data-drive-reset' ) ) {
+			throw new RuntimeException( 'Expected sim_markup to render interactive Drive Car controls.' );
+		}
 	} finally {
 		wp_set_current_user( 0 );
 		foreach ( Unfold_Worlds::drives( $w_id ) as $dr ) {

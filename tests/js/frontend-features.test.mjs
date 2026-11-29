@@ -406,3 +406,44 @@ test( '3D worlds panel renders merge controls and dispatches POST /worlds/<id>/m
 	assert.equal( mergeCall.opts.method, 'POST' );
 	assert.deepEqual( JSON.parse( mergeCall.opts.body ), { relink: true } );
 } );
+
+test( 'UnfoldWorldDrive handles odd-byte plan grids, Ackermann driving, wall sliding, and 2D LiDAR raycasting', () => {
+	const win = loadBrowserScript( 'wp-content/plugins/unfold/assets/js/world.js' );
+	const api = win.UnfoldWorldDrive;
+	assert.ok( api, 'UnfoldWorldDrive helper should be registered' );
+
+	// 41x41 (odd 1681-byte state section) corridor plan: floor along y in [0.5, 2.5], walls at y >= 2.5 and y <= 0.5
+	const W = 41, H = 41, cell = 0.1, x0 = 0, y0 = 0;
+	const buf = new ArrayBuffer( W * H * 3 );
+	const st = new Uint8Array( buf, 0, W * H );
+	const fz = new Int16Array( W * H );
+	for ( let j = 0; j < H; j++ ) {
+		for ( let i = 0; i < W; i++ ) {
+			const idx = j * W + i;
+			fz[ idx ] = -35; // -0.35 m floor
+			st[ idx ] = ( j <= 5 || j >= 25 ) ? 2 : 1;
+		}
+	}
+	new Uint8Array( buf, W * H, W * H * 2 ).set( new Uint8Array( fz.buffer ) );
+
+	const nav = api.buildNavGrid( { W, H, cell, x0, y0 }, buf );
+	assert.ok( nav, 'buildNavGrid handles odd W*H buffer offsets safely' );
+	const grids = [ nav ];
+
+	// Step forward smoothly from center of corridor (1.0, 1.5)
+	let car = { x: 1.0, y: 1.5, z: -0.35, yaw: 0, v: 0, steer: 0, dist: 0 };
+	for ( let k = 0; k < 20; k++ ) car = api.stepDrive( car, { throttle: 1, steer: 0 }, 0.05, grids );
+	assert.ok( car.x > 1.5, 'car drives forward along +x' );
+	assert.ok( car.v > 0.5, 'car accelerates smoothly' );
+	assert.equal( car.z, -0.35 );
+
+	// Steer north toward wall at y=2.5 and verify wall collision prevents clipping into state=2 while sliding +x
+	for ( let k = 0; k < 60; k++ ) car = api.stepDrive( car, { throttle: 1, steer: 1 }, 0.05, grids );
+	assert.equal( api.hitsWall( grids, car.x, car.y ), false, 'car stays outside wall collision envelope' );
+	assert.ok( car.y < 2.5, 'car stops before wall at y=2.5' );
+
+	// Live 2D LiDAR raycast detects surrounding walls
+	const scan = api.castLidar2D( grids, 1.5, 1.5, -0.35, 72, 6.0 );
+	assert.ok( scan.count > 20, '2D LiDAR detects walls along corridor' );
+	assert.ok( Math.abs( scan.points[ 2 ] - ( -0.35 + api.DRIVE.lidarHeight ) ) < 0.01 );
+} );
