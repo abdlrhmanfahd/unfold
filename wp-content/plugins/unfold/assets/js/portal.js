@@ -175,7 +175,7 @@
 		function detectFromKey( rawKey ) {
 			var k = rawKey.trim();
 			if ( ! k ) return null;
-			if ( k.indexOf( 'AIza' ) === 0 ) return { provider: 'gemini', label: 'Google Gemini', base_url: '', model: 'gemini-2.5-flash' };
+			if ( k.indexOf( 'AIza' ) === 0 ) return { provider: 'gemini', label: 'Google Gemini', base_url: '', model: defs.gemini || 'gemini-4-hydrogen' };
 			if ( k.indexOf( 'gsk_' ) === 0 ) return { provider: 'openai_compat', label: 'Groq', base_url: 'https://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile' };
 			if ( k.indexOf( 'sk-or-' ) === 0 ) return { provider: 'openai_compat', label: 'OpenRouter', base_url: 'https://openrouter.ai/api/v1', model: 'google/gemini-2.0-flash-exp:free' };
 			if ( k.indexOf( 'sk-ant-' ) === 0 ) return { provider: 'anthropic', label: 'Anthropic', base_url: '', model: 'claude-sonnet-4-6' };

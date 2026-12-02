@@ -258,19 +258,19 @@ class ExtractorWorkerTests(unittest.TestCase):
             {"path": "report.pdf", "size": 100, "kind": "report", "blocked": False},
             {"path": "activity_brief.pdf", "size": 100, "kind": "report", "blocked": False},
         ]
-        client = uw.LLMClient("gemini", model="gemini-4-hydrogen", api_key="demo-gemini-value-1")
+        client = uw.LLMClient("gemini", model="gemini-2.5-pro", api_key="demo-gemini-value-1")
         with mock.patch.object(
             uw.LLMClient,
             "ask_json",
             side_effect=[
                 uw.requests.ReadTimeout("timeout"),
-                ({"items": [{"text": "Safe stopping", "quote": "Safe stopping", "source": "p.1", "weight": 1}]}, {"model": "gemini-2.5-flash", "usage": {}}),
-                ({"items": [{"id": 0, "verdict": "met", "evidence": "Passed", "where": "Sec 3"}]}, {"model": "gemini-2.5-flash", "usage": {}}),
+                ({"items": [{"text": "Safe stopping", "quote": "Safe stopping", "source": "p.1", "weight": 1}]}, {"model": "gemini-4-hydrogen", "usage": {}}),
+                ({"items": [{"id": 0, "verdict": "met", "evidence": "Passed", "where": "Sec 3"}]}, {"model": "gemini-4-hydrogen", "usage": {}}),
             ],
         ):
             score = uw.brief_score(client, buf.getvalue(), files, "report.pdf", "Test")
             self.assertIsNotNone(score)
-            self.assertEqual(score["model"], "gemini-2.5-flash")
+            self.assertEqual(score["model"], "gemini-4-hydrogen")
             self.assertEqual(score["items"][0]["verdict"], "met")
 
     def test_build_cover_prompt_uses_required_vector_style(self):

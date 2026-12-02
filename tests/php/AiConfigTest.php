@@ -106,7 +106,7 @@ final class AiConfigTest extends TestCase {
 		$fresh = Unfold_AI::get_user_config( 999 );
 		$this->assertSame( 'byok', $fresh['mode'] );
 		$this->assertSame( 'gemini', $fresh['provider'] );
-		$this->assertSame( 'gemini-2.5-flash', $fresh['model'] );
+		$this->assertSame( 'gemini-4-hydrogen', $fresh['model'] );
 
 		// Built-in Lab Preset.
 		Unfold_AI::save_project_choice( 102, array( 'mode' => 'preset', 'preset_id' => 'lab_gemini' ), 7 );

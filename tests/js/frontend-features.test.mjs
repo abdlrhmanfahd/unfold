@@ -505,9 +505,9 @@ test( 'Workspace AI selector defaults to Gemini, removes Quick Extract, and show
 	const ctrl = mountAi( host, {
 		ai: {
 			presets: [],
-			user: { mode: 'byok', provider: 'gemini', model: 'gemini-2.5-flash', has_key: false },
-			defaults: { gemini: 'gemini-2.5-flash', openai_compat: 'gpt-4o-mini' },
-			models: { gemini: [ 'gemini-2.5-flash', 'gemini-2.5-flash-image' ], openai_compat: [ 'gpt-4o-mini' ] },
+			user: { mode: 'byok', provider: 'gemini', model: 'gemini-4-hydrogen', has_key: false },
+			defaults: { gemini: 'gemini-4-hydrogen', openai_compat: 'gpt-4o-mini' },
+			models: { gemini: [ 'gemini-4-hydrogen', 'gemini-2.5-flash', 'gemini-2.5-flash-image' ], openai_compat: [ 'gpt-4o-mini' ] },
 		},
 		api: async () => ( { models: [] } ),
 	} );
@@ -518,6 +518,7 @@ test( 'Workspace AI selector defaults to Gemini, removes Quick Extract, and show
 	assert.match( host.innerHTML, /uf-gemini-steps/ );
 	assert.equal( geminiGuide.hidden, false );
 	assert.equal( ctrl.payload().provider, 'gemini' );
+	assert.equal( ctrl.payload().model, 'gemini-4-hydrogen' );
 	assert.equal( ctrl.hasCredentials(), false );
 
 	// Switching away from Gemini hides the Gemini setup steps immediately.
