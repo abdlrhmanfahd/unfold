@@ -39,7 +39,7 @@ from urllib.parse import quote
 
 import requests
 
-DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
 DEFAULT_OLLAMA_URL = "http://localhost:11434"
 DEFAULT_OLLAMA_MODEL = "qwen3:14b"
 DEFAULT_OPENAI_MODEL = "llama-3.3-70b-versatile"

@@ -254,8 +254,8 @@ try {
 			throw new RuntimeException( 'Expected sim_markup to render interactive Drive Car controls.' );
 		}
 		$default_ai = Unfold_AI::get_user_config( $student_id );
-		if ( 'byok' !== ( $default_ai['mode'] ?? '' ) || 'gemini' !== ( $default_ai['provider'] ?? '' ) ) {
-			throw new RuntimeException( 'Expected fresh user AI config to default to Gemini BYOK.' );
+		if ( 'byok' !== ( $default_ai['mode'] ?? '' ) || 'gemini' !== ( $default_ai['provider'] ?? '' ) || 'gemini-4-hydrogen' !== ( $default_ai['model'] ?? '' ) ) {
+			throw new RuntimeException( 'Expected fresh user AI config to default to Gemini gemini-4-hydrogen.' );
 		}
 	} finally {
 		wp_set_current_user( 0 );

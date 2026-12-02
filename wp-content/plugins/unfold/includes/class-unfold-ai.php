@@ -12,14 +12,14 @@ class Unfold_AI {
 	const BYOK_PROVIDERS = array( 'gemini', 'openai_compat', 'ollama', 'anthropic' );
 
 	const DEFAULT_MODELS = array(
-		'gemini'        => 'gemini-2.5-flash',
+		'gemini'        => 'gemini-4-hydrogen',
 		'openai_compat' => 'llama-3.3-70b-versatile',
 		'ollama'        => 'qwen3:8b',
 		'anthropic'     => 'claude-sonnet-4-6',
 	);
 
 	const CURATED_MODELS = array(
-		'gemini'        => array( 'gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash', 'gemini-2.5-flash-image' ),
+		'gemini'        => array( 'gemini-4-hydrogen', 'gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash', 'gemini-2.5-flash-image' ),
 		'openai_compat' => array(
 			'llama-3.3-70b-versatile',
 			'llama-3.1-8b-instant',
