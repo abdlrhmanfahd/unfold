@@ -1,14 +1,13 @@
 <?php
 /**
- * AI extraction configuration: built-in lab presets, permanent per-user BYOK keys,
- * and Quick Extract (no-AI local rules).
+ * AI configuration: Google Gemini (primary free BYOK / preset) and optional cloud/local providers.
  */
 
 defined( 'ABSPATH' ) || exit;
 
 class Unfold_AI {
 
-	const PROVIDERS = array( 'gemini', 'openai_compat', 'ollama', 'anthropic', 'local_rules' );
+	const PROVIDERS = array( 'gemini', 'openai_compat', 'ollama', 'anthropic' );
 
 	const BYOK_PROVIDERS = array( 'gemini', 'openai_compat', 'ollama', 'anthropic' );
 
@@ -17,11 +16,10 @@ class Unfold_AI {
 		'openai_compat' => 'llama-3.3-70b-versatile',
 		'ollama'        => 'qwen3:8b',
 		'anthropic'     => 'claude-sonnet-4-6',
-		'local_rules'   => 'local_rules',
 	);
 
 	const CURATED_MODELS = array(
-		'gemini'        => array( 'gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash' ),
+		'gemini'        => array( 'gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash', 'gemini-2.5-flash-image' ),
 		'openai_compat' => array(
 			'llama-3.3-70b-versatile',
 			'llama-3.1-8b-instant',
@@ -204,13 +202,13 @@ class Unfold_AI {
 		if ( ! is_array( $saved ) ) {
 			$saved = array();
 		}
-		$default_mode = ! empty( $presets ) ? 'preset' : 'quick';
+		$default_mode = 'byok';
 		$mode         = sanitize_key( (string) ( $saved['mode'] ?? $default_mode ) );
-		if ( ! in_array( $mode, array( 'preset', 'byok', 'quick' ), true ) ) {
+		if ( ! in_array( $mode, array( 'preset', 'byok' ), true ) ) {
 			$mode = $default_mode;
 		}
 		if ( 'preset' === $mode && empty( $presets ) ) {
-			$mode = 'quick';
+			$mode = 'byok';
 		}
 		$preset_ids = wp_list_pluck( $presets, 'id' );
 		$preset_id  = sanitize_key( (string) ( $saved['preset_id'] ?? '' ) );
@@ -260,8 +258,8 @@ class Unfold_AI {
 
 		$cur  = self::get_user_config( $user_id );
 		$mode = sanitize_key( (string) ( $input['mode'] ?? $cur['mode'] ) );
-		if ( ! in_array( $mode, array( 'preset', 'byok', 'quick' ), true ) ) {
-			$mode = $cur['mode'];
+		if ( ! in_array( $mode, array( 'preset', 'byok' ), true ) ) {
+			$mode = 'byok';
 		}
 		$provider = sanitize_key( (string) ( $input['provider'] ?? $cur['provider'] ) );
 		if ( ! in_array( $provider, self::BYOK_PROVIDERS, true ) ) {
@@ -288,7 +286,7 @@ class Unfold_AI {
 		return self::get_user_config( $user_id );
 	}
 
-	/** Save the extraction mode chosen for a specific project job. */
+	/** Save the AI mode chosen for a specific project job. */
 	public static function save_project_choice( $post_id, $choice, $user_id = 0 ) {
 		$post_id = (int) $post_id;
 		$user_id = (int) $user_id ?: (int) get_post_field( 'post_author', $post_id );
@@ -296,9 +294,9 @@ class Unfold_AI {
 			$cfg    = self::get_user_config( $user_id );
 			$choice = array( 'mode' => $cfg['mode'], 'preset_id' => $cfg['preset_id'] );
 		}
-		$mode = sanitize_key( (string) ( $choice['mode'] ?? 'quick' ) );
-		if ( ! in_array( $mode, array( 'preset', 'byok', 'quick' ), true ) ) {
-			$mode = 'quick';
+		$mode = sanitize_key( (string) ( $choice['mode'] ?? 'byok' ) );
+		if ( ! in_array( $mode, array( 'preset', 'byok' ), true ) ) {
+			$mode = 'byok';
 		}
 		$stored = array(
 			'mode'      => $mode,
@@ -315,16 +313,7 @@ class Unfold_AI {
 		if ( ! is_array( $choice ) || empty( $choice['mode'] ) ) {
 			return null;
 		}
-		$mode  = (string) $choice['mode'];
-		$quick = array(
-			'provider' => 'local_rules',
-			'model'    => 'local_rules',
-			'base_url' => '',
-			'api_key'  => '',
-		);
-		if ( 'quick' === $mode ) {
-			return $quick;
-		}
+		$mode = (string) $choice['mode'];
 		if ( 'preset' === $mode ) {
 			$pid     = (string) ( $choice['preset_id'] ?? '' );
 			$presets = self::raw_presets();
@@ -337,30 +326,25 @@ class Unfold_AI {
 					'api_key'  => self::decrypt_secret( (string) ( $p['api_key_enc'] ?? '' ) ),
 				);
 			}
-			return $quick;
+			$mode = 'byok';
 		}
-		if ( 'byok' === $mode ) {
-			$uid   = ! empty( $choice['user_id'] ) ? (int) $choice['user_id'] : (int) get_post_field( 'post_author', $post_id );
-			$saved = $uid > 0 ? get_user_meta( $uid, self::USER_META_KEY, true ) : array();
-			if ( ! is_array( $saved ) ) {
-				return $quick;
-			}
-			$provider = sanitize_key( (string) ( $saved['provider'] ?? 'gemini' ) );
-			if ( ! in_array( $provider, self::BYOK_PROVIDERS, true ) ) {
-				$provider = 'gemini';
-			}
-			$model = sanitize_text_field( (string) ( $saved['model'] ?? '' ) );
-			if ( '' === $model ) {
-				$model = self::DEFAULT_MODELS[ $provider ] ?? '';
-			}
-			return array(
-				'provider' => $provider,
-				'model'    => $model,
-				'base_url' => self::sanitize_base_url( $saved['base_url'] ?? '' ),
-				'api_key'  => self::decrypt_secret( (string) ( $saved['api_key_enc'] ?? '' ) ),
-			);
+		$uid      = ! empty( $choice['user_id'] ) ? (int) $choice['user_id'] : (int) get_post_field( 'post_author', $post_id );
+		$saved    = $uid > 0 ? get_user_meta( $uid, self::USER_META_KEY, true ) : array();
+		$saved    = is_array( $saved ) ? $saved : array();
+		$provider = sanitize_key( (string) ( $saved['provider'] ?? 'gemini' ) );
+		if ( ! in_array( $provider, self::BYOK_PROVIDERS, true ) ) {
+			$provider = 'gemini';
 		}
-		return null;
+		$model = sanitize_text_field( (string) ( $saved['model'] ?? '' ) );
+		if ( '' === $model ) {
+			$model = self::DEFAULT_MODELS[ $provider ] ?? '';
+		}
+		return array(
+			'provider' => $provider,
+			'model'    => $model,
+			'base_url' => self::sanitize_base_url( $saved['base_url'] ?? '' ),
+			'api_key'  => self::decrypt_secret( (string) ( $saved['api_key_enc'] ?? '' ) ),
+		);
 	}
 
 	private static function is_safe_model_endpoint( $url ) {

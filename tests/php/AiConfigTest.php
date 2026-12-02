@@ -78,7 +78,7 @@ final class AiConfigTest extends TestCase {
 		$this->assertArrayNotHasKey( 'api_key_enc', $pub[0] );
 	}
 
-	public function test_resolve_for_job_handles_quick_preset_and_byok(): void {
+	public function test_resolve_for_job_defaults_to_byok_gemini_without_quick_extract(): void {
 		$presets = Unfold_AI::raw_presets();
 		$presets['lab_gemini']['enabled']     = true;
 		$presets['lab_gemini']['api_key_enc'] = Unfold_AI::encrypt_secret( 'demo-preset-value-5555' );
@@ -94,12 +94,19 @@ final class AiConfigTest extends TestCase {
 			)
 		);
 
-		// Quick Extract.
-		Unfold_AI::save_project_choice( 101, array( 'mode' => 'quick' ), 7 );
+		// Legacy/unknown mode such as 'quick' falls back cleanly to BYOK Gemini.
+		$choice = Unfold_AI::save_project_choice( 101, array( 'mode' => 'quick' ), 7 );
+		$this->assertSame( 'byok', $choice['mode'] );
 		$q = Unfold_AI::resolve_for_job( 101 );
-		$this->assertSame( 'local_rules', $q['provider'] );
-		$this->assertSame( 'local_rules', $q['model'] );
-		$this->assertSame( '', $q['api_key'] );
+		$this->assertSame( 'gemini', $q['provider'] );
+		$this->assertSame( 'gemini-2.5-pro', $q['model'] );
+		$this->assertSame( 'demo-student-value-7777', $q['api_key'] );
+
+		// Fresh user without saved config defaults to Gemini BYOK.
+		$fresh = Unfold_AI::get_user_config( 999 );
+		$this->assertSame( 'byok', $fresh['mode'] );
+		$this->assertSame( 'gemini', $fresh['provider'] );
+		$this->assertSame( 'gemini-2.5-flash', $fresh['model'] );
 
 		// Built-in Lab Preset.
 		Unfold_AI::save_project_choice( 102, array( 'mode' => 'preset', 'preset_id' => 'lab_gemini' ), 7 );
