@@ -447,3 +447,88 @@ test( 'UnfoldWorldDrive handles odd-byte plan grids, Ackermann driving, wall sli
 	assert.ok( scan.count > 20, '2D LiDAR detects walls along corridor' );
 	assert.ok( Math.abs( scan.points[ 2 ] - ( -0.35 + api.DRIVE.lidarHeight ) ) < 0.01 );
 } );
+
+test( 'Workspace AI selector defaults to Gemini, removes Quick Extract, and shows Gemini guide only when Gemini is chosen', () => {
+	const win = loadBrowserScript( 'wp-content/plugins/unfold/assets/js/portal.js' );
+	const mountAi = win.UnfoldPortalHelpers && win.UnfoldPortalHelpers.mountAi;
+	assert.ok( mountAi, 'UnfoldPortalHelpers.mountAi should be exported' );
+
+	const makeEl = () => ( {
+		value: '',
+		hidden: false,
+		innerHTML: '',
+		textContent: '',
+		placeholder: '',
+		listeners: {},
+		addEventListener( ev, fn ) { ( this.listeners[ ev ] = this.listeners[ ev ] || [] ).push( fn ); },
+		trigger( ev ) { ( this.listeners[ ev ] || [] ).forEach( fn => fn() ); },
+		focus() {},
+	} );
+	const byokBox = makeEl();
+	const geminiGuide = makeEl();
+	const imgNote = makeEl();
+	const provEl = makeEl();
+	const modelSel = makeEl();
+	const modelCustom = makeEl();
+	const urlRow = makeEl();
+	const urlEl = makeEl();
+	const keyEl = makeEl();
+	const statusEl = makeEl();
+	const clearBtn = makeEl();
+	const msgEl = makeEl();
+	const refreshBtn = makeEl();
+	const saveBtn = makeEl();
+	const host = {
+		innerHTML: '',
+		querySelector( sel ) {
+			return {
+				'[data-uf-ai-byok]': byokBox,
+				'[data-uf-gemini-guide]': geminiGuide,
+				'[data-uf-ai-img-note]': imgNote,
+				'[data-uf-ai-provider]': provEl,
+				'[data-uf-ai-model-select]': modelSel,
+				'[data-uf-ai-model-custom]': modelCustom,
+				'[data-uf-ai-url-row]': urlRow,
+				'[data-uf-ai-url]': urlEl,
+				'[data-uf-ai-key]': keyEl,
+				'[data-uf-ai-status]': statusEl,
+				'[data-uf-ai-clear]': clearBtn,
+				'[data-uf-ai-msg]': msgEl,
+				'[data-uf-ai-refresh]': refreshBtn,
+				'[data-uf-ai-save]': saveBtn,
+			}[ sel ] || null;
+		},
+		querySelectorAll: () => [],
+	};
+	provEl.value = 'gemini';
+
+	const ctrl = mountAi( host, {
+		ai: {
+			presets: [],
+			user: { mode: 'byok', provider: 'gemini', model: 'gemini-2.5-flash', has_key: false },
+			defaults: { gemini: 'gemini-2.5-flash', openai_compat: 'gpt-4o-mini' },
+			models: { gemini: [ 'gemini-2.5-flash', 'gemini-2.5-flash-image' ], openai_compat: [ 'gpt-4o-mini' ] },
+		},
+		api: async () => ( { models: [] } ),
+	} );
+
+	assert.doesNotMatch( host.innerHTML, /Quick Extract/ );
+	assert.doesNotMatch( host.innerHTML, /value="quick"/ );
+	assert.match( host.innerHTML, /https:\/\/aistudio\.google\.com\/apikey/ );
+	assert.match( host.innerHTML, /uf-gemini-steps/ );
+	assert.equal( geminiGuide.hidden, false );
+	assert.equal( ctrl.payload().provider, 'gemini' );
+	assert.equal( ctrl.hasCredentials(), false );
+
+	// Switching away from Gemini hides the Gemini setup steps immediately.
+	provEl.value = 'openai_compat';
+	provEl.trigger( 'change' );
+	assert.equal( geminiGuide.hidden, true );
+
+	// Pasting a Gemini AIza key switches back to Gemini and shows steps again.
+	keyEl.value = 'AIzaSyFakeKeyValue1234567890';
+	keyEl.trigger( 'input' );
+	assert.equal( provEl.value, 'gemini' );
+	assert.equal( geminiGuide.hidden, false );
+	assert.equal( ctrl.hasCredentials(), true );
+} );

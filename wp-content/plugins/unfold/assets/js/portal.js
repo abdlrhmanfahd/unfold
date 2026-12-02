@@ -50,7 +50,6 @@
 	window.UnfoldPortalHelpers = { formatExtractProgress: formatExtractProgress, stepper: stepper };
 
 	var C = window.UNFOLD_PORTAL;
-	if ( ! C ) return;
 
 	function api( method, path, body, raw ) {
 		var opts = { method: method, credentials: 'same-origin', headers: { 'X-WP-Nonce': C.nonce } };
@@ -68,52 +67,65 @@
 	function h( html ) { var d = document.createElement( 'div' ); d.innerHTML = html; return d.firstElementChild; }
 	function mb( n ) { return ( n / 1048576 ).toFixed( n > 104857600 ? 0 : 1 ) + ' MB'; }
 
-	function mountAi( host ) {
+	function mountAi( host, opts ) {
 		if ( ! host ) return null;
-		var aiCfg = C.ai || { presets: [], user: {}, defaults: {}, models: {} };
+		opts = opts || {};
+		var portalCfg = opts.portal || ( typeof C !== 'undefined' ? C : {} );
+		var aiCfg = opts.ai || portalCfg.ai || { presets: [], user: {}, defaults: {}, models: {} };
+		var doApi = opts.api || api;
 		var presets = aiCfg.presets || [], u = aiCfg.user || {}, defs = aiCfg.defaults || {}, curated = aiCfg.models || {};
-		var activeVal = 'quick';
+		var activeVal = 'byok';
 		if ( u.mode === 'preset' && presets.some( function ( p ) { return p.id === u.preset_id; } ) ) activeVal = 'preset:' + u.preset_id;
-		else if ( u.mode === 'byok' ) activeVal = 'byok';
-		else if ( presets.length && u.mode === 'preset' ) activeVal = 'preset:' + presets[ 0 ].id;
 
-		var radios = presets.map( function ( p ) {
+		var radios = presets.length ? presets.map( function ( p ) {
 			return '<label class="uf-ai-opt"><input type="radio" name="uf_ai_mode" value="' + esc( 'preset:' + p.id ) + '"' + ( activeVal === 'preset:' + p.id ? ' checked' : '' ) + '>'
 				+ '<span><strong>' + esc( p.label ) + '</strong><small>' + esc( p.provider + ' · ' + p.model ) + '</small></span></label>';
 		} ).join( '' )
 		+ '<label class="uf-ai-opt"><input type="radio" name="uf_ai_mode" value="byok"' + ( activeVal === 'byok' ? ' checked' : '' ) + '>'
-			+ '<span><strong>Use my own API key (saved to my account)</strong><small>Paste a Gemini, Groq, OpenRouter, OpenAI, or Anthropic key — provider &amp; available models are detected automatically.</small></span></label>'
-		+ '<label class="uf-ai-opt"><input type="radio" name="uf_ai_mode" value="quick"' + ( activeVal === 'quick' ? ' checked' : '' ) + '>'
-			+ '<span><strong>Quick Extract (No AI — instant)</strong><small>Parses the report sections, subsystems, code parameters, CSV columns, metrics &amp; figures cleanly without an API key.</small></span></label>';
+			+ '<span><strong>Google Gemini (Free API Key) / My Own Key</strong><small>Paste a free Gemini AI Studio key (recommended) or another cloud key — report extraction &amp; cover images use the model you choose.</small></span></label>' : '';
 
 		var prov = u.provider || 'gemini';
 		var initModel = u.model || defs[ prov ] || '';
-		host.innerHTML = '<p class="uf-ai-title">Extraction method</p>'
-			+ '<div class="uf-ai-modes">' + radios + '</div>'
+		host.innerHTML = '<p class="uf-ai-title">AI Model &amp; Free Gemini API Key</p>'
+			+ '<div class="uf-ai-modes"' + ( presets.length ? '' : ' hidden' ) + '>' + radios + '</div>'
 			+ '<div class="uf-ai-byok" data-uf-ai-byok' + ( activeVal === 'byok' ? '' : ' hidden' ) + '>'
-			+ '<label class="uf-field"><span>API Key <small>(paste your key first to auto-detect provider &amp; load models)</small></span>'
-			+ '<input type="password" autocomplete="new-password" data-uf-ai-key placeholder="' + esc( u.has_key ? 'Saved (…' + ( u.key_hint || '****' ) + ') — leave blank to keep' : 'Paste your API key (AIza…, gsk_…, sk-or-…, sk-…)' ) + '" value="">'
-			+ '<span class="uf-ai-status" data-uf-ai-status' + ( u.has_key ? '' : ' hidden' ) + '>Saved on your account (…' + esc( u.key_hint || '****' ) + ')</span></label>'
+			+ '<div class="uf-gemini-guide" data-uf-gemini-guide' + ( prov === 'gemini' ? '' : ' hidden' ) + '>'
+				+ '<div class="uf-gemini-head">'
+					+ '<span class="uf-gemini-badge">Google Gemini · Free API Key</span>'
+					+ '<a class="uf-gemini-cta" data-uf-gemini-cta href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Get Free Gemini API Key ↗</a>'
+				+ '</div>'
+				+ '<ol class="uf-gemini-steps">'
+					+ '<li><span class="uf-gemini-num">1</span><span>Open Google AI Studio via the button above and sign in with Google.</span></li>'
+					+ '<li><span class="uf-gemini-num">2</span><span>Click <strong>Create API key</strong>, copy your <code>AIza…</code> key, and paste it below.</span></li>'
+					+ '<li><span class="uf-gemini-num">3</span><span>Pick your Gemini model (used for extraction &amp; cover images) and save.</span></li>'
+				+ '</ol>'
+			+ '</div>'
 			+ '<div class="uf-field-row">'
 			+ '<label class="uf-field"><span>Provider</span><select data-uf-ai-provider>'
-				+ '<option value="gemini"' + ( prov === 'gemini' ? ' selected' : '' ) + '>Google Gemini (AI Studio Free / Paid)</option>'
+				+ '<option value="gemini"' + ( prov === 'gemini' ? ' selected' : '' ) + '>Google Gemini (AI Studio Free — Primary)</option>'
 				+ '<option value="openai_compat"' + ( prov === 'openai_compat' ? ' selected' : '' ) + '>OpenAI-Compatible (Groq / OpenRouter / OpenAI)</option>'
-				+ '<option value="ollama"' + ( prov === 'ollama' ? ' selected' : '' ) + '>Ollama (Local Server)</option>'
 				+ '<option value="anthropic"' + ( prov === 'anthropic' ? ' selected' : '' ) + '>Anthropic (Claude)</option>'
+				+ '<option value="ollama"' + ( prov === 'ollama' ? ' selected' : '' ) + '>Ollama (Local Server)</option>'
 			+ '</select></label>'
 			+ '<label class="uf-field"><span>Model</span><select data-uf-ai-model-select></select>'
 			+ '<input type="text" data-uf-ai-model-custom placeholder="Enter custom model ID" value="" hidden></label>'
 			+ '</div>'
+			+ '<label class="uf-field"><span>API Key <small>(paste your key to auto-detect provider &amp; load models)</small></span>'
+			+ '<input type="password" autocomplete="new-password" data-uf-ai-key placeholder="' + esc( u.has_key ? 'Saved (…' + ( u.key_hint || '****' ) + ') — leave blank to keep' : 'Paste your Gemini key (AIza…) or provider key' ) + '" value="">'
+			+ '<span class="uf-ai-status" data-uf-ai-status' + ( u.has_key ? '' : ' hidden' ) + '>Saved on your account (…' + esc( u.key_hint || '****' ) + ')</span></label>'
 			+ '<label class="uf-field" data-uf-ai-url-row' + ( prov === 'openai_compat' || prov === 'ollama' ? '' : ' hidden' ) + '><span>Base URL</span><input type="url" data-uf-ai-url placeholder="https://api.groq.com/openai/v1" value="' + esc( u.base_url || '' ) + '"></label>'
+			+ '<p class="uf-ai-img-note" data-uf-ai-img-note></p>'
 			+ '<div class="uf-actions" style="margin-top:0!important">'
 			+ '<button type="button" class="uf-btn uf-btn--ghost" data-uf-ai-refresh>Refresh models</button>'
-			+ '<button type="button" class="uf-btn uf-btn--ghost" data-uf-ai-save>Save AI settings</button>'
+			+ '<button type="button" class="uf-btn" data-uf-ai-save>Save AI settings</button>'
 			+ '<button type="button" class="uf-btn uf-btn--ghost" data-uf-ai-clear' + ( u.has_key ? '' : ' hidden' ) + '>Clear saved key</button>'
 			+ '</div>'
 			+ '<p class="uf-ai-msg" data-uf-ai-msg aria-live="polite"></p>'
 			+ '</div>';
 
 		var byokBox = host.querySelector( '[data-uf-ai-byok]' ),
+			geminiGuide = host.querySelector( '[data-uf-gemini-guide]' ),
+			imgNote = host.querySelector( '[data-uf-ai-img-note]' ),
 			provEl = host.querySelector( '[data-uf-ai-provider]' ),
 			modelSel = host.querySelector( '[data-uf-ai-model-select]' ),
 			modelCustom = host.querySelector( '[data-uf-ai-model-custom]' ),
@@ -148,7 +160,13 @@
 			return modelSel.value === '__custom__' ? modelCustom.value.trim() : modelSel.value;
 		}
 
-		function syncUrlVisibility( nextProv ) {
+		function syncProviderUI( nextProv ) {
+			if ( geminiGuide ) geminiGuide.hidden = nextProv !== 'gemini';
+			if ( imgNote ) {
+				imgNote.textContent = nextProv === 'gemini'
+					? 'Cover illustrations are generated with the same Gemini model and key you pick above.'
+					: 'Cover illustrations use your selected provider/model setup above.';
+			}
 			urlRow.hidden = nextProv !== 'openai_compat' && nextProv !== 'ollama';
 			if ( nextProv === 'openai_compat' && ( ! urlEl.value.trim() || urlEl.value.indexOf( '11434' ) !== -1 ) ) urlEl.value = 'https://api.groq.com/openai/v1';
 			if ( nextProv === 'ollama' && ( ! urlEl.value.trim() || urlEl.value.indexOf( 'groq.com' ) !== -1 ) ) urlEl.value = 'http://127.0.0.1:11434';
@@ -167,7 +185,7 @@
 
 		function loadAvailableModels( preferred, detectedLabel ) {
 			msgEl.textContent = detectedLabel ? ( 'Detected ' + detectedLabel + ' key — loading available models…' ) : 'Loading models…';
-			api( 'POST', '/me/ai/models', {
+			doApi( 'POST', '/me/ai/models', {
 				provider: provEl.value,
 				base_url: urlEl.value.trim(),
 				api_key: keyEl.value.trim(),
@@ -188,15 +206,17 @@
 		}
 
 		populateModels( curated[ prov ] || [], initModel );
+		syncProviderUI( prov );
 
 		function selected() {
+			if ( ! presets.length ) return 'byok';
 			var r = host.querySelector( 'input[name="uf_ai_mode"]:checked' );
-			return r ? r.value : 'quick';
+			return r ? r.value : 'byok';
 		}
 
 		function payload( includeKey ) {
 			var val = selected();
-			var mode = val.indexOf( 'preset:' ) === 0 ? 'preset' : val;
+			var mode = val.indexOf( 'preset:' ) === 0 ? 'preset' : 'byok';
 			var out = {
 				mode: mode,
 				preset_id: val.indexOf( 'preset:' ) === 0 ? val.slice( 7 ) : '',
@@ -211,7 +231,7 @@
 		function applyUserState( next ) {
 			aiCfg.user = next;
 			keyEl.value = '';
-			keyEl.placeholder = next.has_key ? 'Saved (…' + ( next.key_hint || '****' ) + ') — leave blank to keep' : 'Paste your API key (AIza…, gsk_…, sk-or-…, sk-…)';
+			keyEl.placeholder = next.has_key ? 'Saved (…' + ( next.key_hint || '****' ) + ') — leave blank to keep' : 'Paste your Gemini key (AIza…) or provider key';
 			statusEl.hidden = ! next.has_key;
 			statusEl.textContent = next.has_key ? 'Saved on your account (…' + ( next.key_hint || '****' ) + ')' : '';
 			clearBtn.hidden = ! next.has_key;
@@ -221,15 +241,15 @@
 			r.addEventListener( 'change', function () {
 				var v = selected();
 				byokBox.hidden = v !== 'byok';
-				api( 'PUT', '/me/ai', payload( false ) ).then( applyUserState ).catch( function () {} );
+				doApi( 'PUT', '/me/ai', payload( false ) ).then( applyUserState ).catch( function () {} );
 			} );
 		} );
 
 		provEl.addEventListener( 'change', function () {
 			var next = provEl.value;
-			syncUrlVisibility( next );
+			syncProviderUI( next );
 			populateModels( curated[ next ] || [], defs[ next ] || '' );
-			if ( keyEl.value.trim() || u.has_key || next === 'ollama' ) loadAvailableModels( defs[ next ] || '', '' );
+			if ( keyEl.value.trim() || ( aiCfg.user && aiCfg.user.has_key ) || next === 'ollama' ) loadAvailableModels( defs[ next ] || '', '' );
 		} );
 
 		modelSel.addEventListener( 'change', function () {
@@ -243,7 +263,7 @@
 			if ( det ) {
 				provEl.value = det.provider;
 				if ( det.base_url ) urlEl.value = det.base_url;
-				syncUrlVisibility( det.provider );
+				syncProviderUI( det.provider );
 				populateModels( curated[ det.provider ] || [], det.model );
 			}
 			var raw = keyEl.value.trim();
@@ -260,7 +280,7 @@
 
 		host.querySelector( '[data-uf-ai-save]' ).addEventListener( 'click', function () {
 			msgEl.textContent = 'Saving…';
-			api( 'PUT', '/me/ai', payload( true ) ).then( function ( next ) {
+			doApi( 'PUT', '/me/ai', payload( true ) ).then( function ( next ) {
 				applyUserState( next );
 				msgEl.textContent = 'Saved to your account.';
 			} ).catch( function ( e ) { msgEl.textContent = e.message; } );
@@ -270,14 +290,24 @@
 			var body = payload( false );
 			body.clear_key = true;
 			msgEl.textContent = 'Clearing…';
-			api( 'PUT', '/me/ai', body ).then( function ( next ) {
+			doApi( 'PUT', '/me/ai', body ).then( function ( next ) {
 				applyUserState( next );
 				msgEl.textContent = 'Saved API key removed.';
 			} ).catch( function ( e ) { msgEl.textContent = e.message; } );
 		} );
 
-		return { payload: function () { return payload( true ); } };
+		return {
+			payload: function () { return payload( true ); },
+			hasCredentials: function () {
+				var p = payload( false );
+				if ( p.mode === 'preset' || p.provider === 'ollama' ) return true;
+				return !! ( keyEl.value.trim() || ( aiCfg.user && aiCfg.user.has_key ) );
+			},
+			focusKey: function () { keyEl.focus(); },
+		};
 	}
+	window.UnfoldPortalHelpers.mountAi = mountAi;
+	if ( ! C ) return;
 
 	/* ------------------------------------------------------------------
 	 * Upload (dashboard and "replace files")
@@ -334,6 +364,11 @@
 		var ui = uploadUI( dash );
 		var dashAi = mountAi( dash.querySelector( '[data-uf-ai]' ) );
 		bindDrop( dash.querySelector( '[data-uf-drop]' ), function ( f ) {
+			if ( dashAi && ! dashAi.hasCredentials() ) {
+				ui.fail( new Error( 'Paste your Gemini API key above (use Get Free Gemini API Key ↗) before uploading.' ) );
+				dashAi.focusKey();
+				return;
+			}
 			upload( f, 0, ui, function () { return dashAi ? dashAi.payload() : null; } ).then( function ( p ) { location.href = C.workspace + ( C.workspace.indexOf( '?' ) === -1 ? '?' : '&' ) + 'project=' + p.id; } ).catch( ui.fail );
 		} );
 	}
@@ -430,6 +465,10 @@
 		var retryAi = mountAi( ws.querySelector( '[data-uf-ai]' ) );
 		var retry = ws.querySelector( '[data-uf-retry]' );
 		if ( retry ) retry.addEventListener( 'click', function () {
+			if ( retryAi && ! retryAi.hasCredentials() ) {
+				retryAi.focusKey();
+				return;
+			}
 			api( 'POST', '/projects/' + C.project + '/extract', { ai: retryAi ? retryAi.payload() : undefined } ).then( function ( p ) { P = p; render(); } ).catch( function ( e ) {
 				ws.innerHTML = '<div class="uf-alert uf-alert--error">' + esc( e.message ) + '</div>';
 			} );

@@ -1975,6 +1975,22 @@ def generate_cover_image(client: LLMClient, data: dict) -> tuple[bytes, str, str
                     candidate_models.append(m)
             for img_model in candidate_models:
                 try:
+                    if "imagen" in img_model.lower():
+                        url = f"https://generativelanguage.googleapis.com/v1beta/models/{img_model}:predict"
+                        r = requests.post(
+                            url,
+                            headers={"x-goog-api-key": key},
+                            json={"instances": [{"prompt": prompt}], "parameters": {"sampleCount": 1}},
+                            timeout=60,
+                        )
+                        if r.ok:
+                            pred = (r.json().get("predictions") or [{}])[0]
+                            b64_img = pred.get("bytesBase64Encoded")
+                            if b64_img:
+                                return base64.standard_b64decode(b64_img), pred.get("mimeType") or "image/png", prompt
+                        err_hint = re.sub(r"\s+", " ", (r.text or "")).strip()[:160]
+                        log.warning("gemini imagen model %s returned HTTP %s (%s)", img_model, r.status_code, err_hint)
+                        continue
                     url = f"https://generativelanguage.googleapis.com/v1beta/models/{img_model}:generateContent"
                     for img_try in range(2):
                         r = requests.post(

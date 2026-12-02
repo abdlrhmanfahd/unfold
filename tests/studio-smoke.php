@@ -253,6 +253,10 @@ try {
 		if ( false === strpos( $sim_html, 'data-sim-mode="drive"' ) || false === strpos( $sim_html, 'ufw-drivepad' ) || false === strpos( $sim_html, 'data-drive-reset' ) ) {
 			throw new RuntimeException( 'Expected sim_markup to render interactive Drive Car controls.' );
 		}
+		$default_ai = Unfold_AI::get_user_config( $student_id );
+		if ( 'byok' !== ( $default_ai['mode'] ?? '' ) || 'gemini' !== ( $default_ai['provider'] ?? '' ) ) {
+			throw new RuntimeException( 'Expected fresh user AI config to default to Gemini BYOK.' );
+		}
 	} finally {
 		wp_set_current_user( 0 );
 		foreach ( Unfold_Worlds::drives( $w_id ) as $dr ) {
