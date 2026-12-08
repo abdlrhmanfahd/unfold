@@ -179,6 +179,20 @@ if ( ! function_exists( 'wp_list_pluck' ) ) {
 	}
 }
 
+if ( ! function_exists( 'wp_basename' ) ) {
+	function wp_basename( $path, $suffix = '' ) {
+		return urldecode( basename( str_replace( array( '%2F', '%5C' ), '/', urlencode( $path ) ), $suffix ) );
+	}
+}
+
+$GLOBALS['unfold_test_attached_files'] = array();
+
+if ( ! function_exists( 'get_attached_file' ) ) {
+	function get_attached_file( $attachment_id ) {
+		return $GLOBALS['unfold_test_attached_files'][ (int) $attachment_id ] ?? false;
+	}
+}
+
 require_once UNFOLD_DIR . 'includes/class-unfold-validator.php';
 require_once UNFOLD_DIR . 'includes/class-unfold-store.php';
 require_once UNFOLD_DIR . 'includes/class-unfold-simdata.php';

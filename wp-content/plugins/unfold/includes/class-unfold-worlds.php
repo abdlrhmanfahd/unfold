@@ -971,6 +971,7 @@ class Unfold_Worlds {
 		update_post_meta( $id, '_unfold_summary', is_array( $b['summary'] ?? null ) ? $b['summary'] : array() );
 		update_post_meta( $id, '_unfold_progress', array( 'pct' => 100, 'stage' => 'ready', 'at' => time() ) );
 		update_post_meta( $id, '_unfold_state', 'ready' );
+		self::purge_raw_zip_if_done( $id );
 		if ( ! empty( $b['merged'] ) && is_array( $b['merged'] ) && empty( $b['merged']['error'] ) ) {
 			$wid = (int) wp_get_post_parent_id( $id );
 			if ( $wid ) {
@@ -1016,6 +1017,40 @@ class Unfold_Worlds {
 		}
 		self::launch();
 		return array( 'ok' => true );
+	}
+
+	/**
+	 * Delete the raw recording ZIP once every drive derived from it is ready.
+	 * Subsequent sessions and world merges only read the processed out/ directories
+	 * (map.bin, plan.bin, path.json, mesh), so raw.zip is no longer needed.
+	 */
+	public static function purge_raw_zip_if_done( $drive_id ) {
+		$owner_id = (int) get_post_meta( $drive_id, '_unfold_zip_of', true );
+		if ( ! $owner_id ) {
+			$owner_id = (int) $drive_id;
+		}
+		$zip = Unfold_Workflow::private_root() . '/worlds/drive-' . absint( $owner_id ) . '/raw.zip';
+		if ( ! is_file( $zip ) ) {
+			return false;
+		}
+		$shared = get_posts(
+			array(
+				'post_type'   => self::DRIVE,
+				'post_status' => 'any',
+				'numberposts' => -1,
+				'fields'      => 'ids',
+				'meta_key'    => '_unfold_zip_of',
+				'meta_value'  => $owner_id,
+			)
+		); // phpcs:ignore WordPress.DB.SlowDBQuery
+		$all_ids = array_unique( array_merge( array( $owner_id ), array_map( 'intval', $shared ) ) );
+		foreach ( $all_ids as $did ) {
+			if ( 'ready' !== self::state( $did ) ) {
+				return false;
+			}
+		}
+		wp_delete_file( $zip );
+		return ! is_file( $zip );
 	}
 
 	private static function rrmdir( $dir ) {

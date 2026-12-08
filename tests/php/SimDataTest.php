@@ -91,4 +91,25 @@ final class SimDataTest extends TestCase {
 			@unlink( $tmp );
 		}
 	}
+
+	public function test_read_attachment_reads_csv_when_zip_is_purged(): void {
+		$tmp = tempnam( sys_get_temp_dir(), 'ufcsv' );
+		$this->assertIsString( $tmp );
+		file_put_contents( $tmp, "t,speed\n0,0.5\n0.1,1.0\n" );
+		$GLOBALS['unfold_test_attached_files'][99] = $tmp;
+
+		$att      = (object) array( 'ID' => 99 );
+		$read_att = new ReflectionMethod( Unfold_SimData::class, 'read_attachment' );
+
+		try {
+			$this->assertSame(
+				"t,speed\n0,0.5\n0.1,1.0\n",
+				$read_att->invoke( null, array( 'run.csv' => $att ), 'logs/run.csv' )
+			);
+			$this->assertNull( $read_att->invoke( null, array( 'run.csv' => $att ), 'other.csv' ) );
+		} finally {
+			unset( $GLOBALS['unfold_test_attached_files'][99] );
+			@unlink( $tmp );
+		}
+	}
 }
