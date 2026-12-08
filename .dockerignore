@@ -3,7 +3,9 @@
 node_modules
 vendor
 tests
-workers
+workers/world
+workers/**/.venv
+workers/**/__pycache__
 deploy/lab
 *.log
 *.zip

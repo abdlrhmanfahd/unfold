@@ -59,6 +59,14 @@ if ( '' !== $explicit_url ) {
 	}
 }
 
+// Built-in AI extractor worker (auto-launched when a project ZIP is queued).
+if ( ! defined( 'UNFOLD_EXTRACT_PYTHON' ) && is_file( '/opt/unfold-extractor-venv/bin/python3' ) ) {
+	define( 'UNFOLD_EXTRACT_PYTHON', '/opt/unfold-extractor-venv/bin/python3' );
+}
+if ( ! defined( 'UNFOLD_EXTRACT_WORKER' ) && is_file( '/opt/unfold-extractor/unfold_worker.py' ) ) {
+	define( 'UNFOLD_EXTRACT_WORKER', '/opt/unfold-extractor/unfold_worker.py' );
+}
+
 // Optional SMTP overrides via Cloud Run env vars / Secret Manager.
 foreach ( array( 'UNFOLD_SMTP_HOST', 'UNFOLD_SMTP_PORT', 'UNFOLD_SMTP_USER', 'UNFOLD_SMTP_PASS', 'UNFOLD_SMTP_FROM', 'UNFOLD_SMTP_SECURE' ) as $smtp_const ) {
 	$val = getenv( $smtp_const );
