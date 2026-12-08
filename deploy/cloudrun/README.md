@@ -28,7 +28,7 @@ Host Unfold on **Google Cloud Run** for **\$0/month** within Google Cloud's Alwa
    - **Repository:** `abdlrhmanfahd/unfold`
    - **Branch:** `^main$`
    - **Build Type:** `Dockerfile`
-   - **Source location:** `/deploy/cloudrun/Dockerfile`
+   - **Source location:** `/Dockerfile`
 3. **Region:** `us-central1` *(Always Free tier)*.
 4. **Authentication:** **Allow unauthenticated invocations** (public website).
 5. **Container(s), Volumes, Networking, Security:**
