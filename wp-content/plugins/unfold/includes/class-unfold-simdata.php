@@ -1,10 +1,12 @@
 <?php
 /**
- * Recorded data for simulation templates, read from the project's own ZIP.
+ * Recorded data for simulation templates, read from the project's ZIP (while present)
+ * or from the CSV/TSV files copied into the project's Media Library attachments.
  *
- * Each subsystem's sim.data names a file in the ZIP and the columns to use. This class
+ * Each subsystem's sim.data names a CSV file and the columns to use. This class
  * extracts those columns, keeps at most MAX_POINTS rows, and caches the result in post
- * meta keyed by a hash of the sim blocks, so a page view never reopens the ZIP.
+ * meta keyed by a hash of the sim blocks and backing data sources, so a page view
+ * never reopens the ZIP or re-parses the CSVs.
  */
 
 defined( 'ABSPATH' ) || exit;
@@ -34,7 +36,8 @@ class Unfold_SimData {
 		}
 		$zip_path  = Unfold_Workflow::zip_path( $post_id );
 		$zip_mtime = ( $zip_path && is_file( $zip_path ) ) ? (string) filemtime( $zip_path ) : '';
-		$hash      = md5( wp_json_encode( wp_list_pluck( $parts, 'sim' ) ) . filemtime( __FILE__ ) . $zip_mtime );
+		$att_sig   = self::attachment_signature( $post_id, $parts );
+		$hash      = md5( wp_json_encode( wp_list_pluck( $parts, 'sim' ) ) . filemtime( __FILE__ ) . $zip_mtime . '|' . $att_sig );
 		$cache = get_post_meta( $post_id, '_unfold_simdata', true );
 		if ( is_array( $cache ) && ( $cache['hash'] ?? '' ) === $hash ) {
 			return $cache['data'];
@@ -42,6 +45,31 @@ class Unfold_SimData {
 		$out = self::build( $post_id, $parts );
 		update_post_meta( $post_id, '_unfold_simdata', array( 'hash' => $hash, 'data' => $out ) );
 		return $out;
+	}
+
+	/** Fingerprint of attached CSV files referenced by sim.data so cache stays valid after upload.zip is purged. */
+	private static function attachment_signature( $post_id, $parts ) {
+		if ( ! class_exists( 'Unfold_Render' ) || ! function_exists( 'get_attached_file' ) ) {
+			return '';
+		}
+		$have = Unfold_Render::attachments( $post_id );
+		if ( ! $have ) {
+			return '';
+		}
+		$sigs = array();
+		foreach ( $parts as $s ) {
+			foreach ( $s['sim']['data'] ?? array() as $d ) {
+				$base = wp_basename( (string) ( $d['file'] ?? '' ) );
+				if ( '' !== $base && isset( $have[ $base ] ) ) {
+					$att  = $have[ $base ];
+					$path = get_attached_file( $att->ID );
+					$mt   = ( $path && is_file( $path ) ) ? (string) filemtime( $path ) : '';
+					$sigs[ $base ] = $att->ID . ':' . $mt;
+				}
+			}
+		}
+		ksort( $sigs );
+		return wp_json_encode( $sigs );
 	}
 
 	private static function build( $post_id, $parts ) {
@@ -53,7 +81,8 @@ class Unfold_SimData {
 				$zip = null;
 			}
 		}
-		$out = array();
+		$have = class_exists( 'Unfold_Render' ) ? Unfold_Render::attachments( $post_id ) : array();
+		$out  = array();
 		foreach ( $parts as $s ) {
 			$streams = array();
 			foreach ( $s['sim']['data'] ?? array() as $d ) {
@@ -65,7 +94,10 @@ class Unfold_SimData {
 				);
 				$csv = $zip ? self::read( $zip, $d['file'] ) : null;
 				if ( null === $csv ) {
-					$item['error'] = sprintf( 'File not found in the ZIP: %s', $d['file'] );
+					$csv = self::read_attachment( $have, $d['file'] );
+				}
+				if ( null === $csv ) {
+					$item['error'] = sprintf( 'CSV data file not found: %s', $d['file'] );
 				} else {
 					$item = array_merge( $item, self::columns( $csv, $d['columns'] ) );
 				}
@@ -77,6 +109,23 @@ class Unfold_SimData {
 			$zip->close();
 		}
 		return $out;
+	}
+
+	/** Reads a CSV/TSV file from the project's Media Library attachments when upload.zip has been purged. */
+	private static function read_attachment( $attachments, $name ) {
+		if ( ! $attachments || ! function_exists( 'get_attached_file' ) ) {
+			return null;
+		}
+		$base = wp_basename( str_replace( '\\', '/', (string) $name ) );
+		if ( '' === $base || ! isset( $attachments[ $base ] ) ) {
+			return null;
+		}
+		$path = get_attached_file( $attachments[ $base ]->ID );
+		if ( ! $path || ! is_file( $path ) || filesize( $path ) > self::MAX_FILE ) {
+			return null;
+		}
+		$raw = file_get_contents( $path ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+		return false === $raw ? null : $raw;
 	}
 
 	/** Reads one file from the ZIP by its path, or by its file name if the path is not exact. */

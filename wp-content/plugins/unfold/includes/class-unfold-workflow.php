@@ -15,9 +15,10 @@
  * instructor statistics are computed from.
  *
  * Uploaded ZIPs are never unpacked to a public folder. They live in a private
- * directory with a random name; entries are read through ZipArchive streams, and
- * only referenced images / CSV / video files are copied into the media library,
- * through WordPress' own file-type checks.
+ * directory with a random name; entries are read through ZipArchive streams, only
+ * referenced images and CSV/TSV data files are copied into the media library
+ * (videos and source code/reports are not retained), and upload.zip is deleted
+ * automatically once extraction completes.
  */
 
 defined( 'ABSPATH' ) || exit;
@@ -42,6 +43,7 @@ class Unfold_Workflow {
 
 	public static function init() {
 		add_action( 'init', array( __CLASS__, 'legacy_states' ), 30 );
+		add_action( 'before_delete_post', array( __CLASS__, 'cleanup_project_storage' ) );
 	}
 
 	/* ---------------------------------------------------------------------
@@ -245,8 +247,53 @@ class Unfold_Workflow {
 	}
 
 	public static function zip_path( $post_id ) {
-		$p = self::project_dir( $post_id ) . '/upload.zip';
+		$key = get_post_meta( $post_id, '_unfold_store_key', true );
+		if ( ! $key ) {
+			return null;
+		}
+		$p = self::private_root() . '/' . $key . '/upload.zip';
 		return is_file( $p ) ? $p : null;
+	}
+
+	/**
+	 * Delete the raw uploaded ZIP for a project once extraction has saved its
+	 * structured JSON, referenced images, and CSV data files.
+	 */
+	public static function purge_project_zip( $post_id ) {
+		$key = get_post_meta( $post_id, '_unfold_store_key', true );
+		if ( ! $key ) {
+			return false;
+		}
+		$dir = self::private_root() . '/' . $key;
+		$zip = $dir . '/upload.zip';
+		$removed = false;
+		if ( is_file( $zip ) ) {
+			wp_delete_file( $zip );
+			$removed = ! is_file( $zip );
+		}
+		if ( is_dir( $dir ) ) {
+			@rmdir( $dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors,WordPress.WP.AlternativeFunctions
+		}
+		return $removed;
+	}
+
+	/** Remove any leftover private files when a project post is permanently deleted. */
+	public static function cleanup_project_storage( $post_id ) {
+		if ( Unfold_Post_Type::TYPE !== get_post_type( $post_id ) ) {
+			return;
+		}
+		$key = get_post_meta( $post_id, '_unfold_store_key', true );
+		if ( ! $key ) {
+			return;
+		}
+		$dir = self::private_root() . '/' . $key;
+		if ( ! is_dir( $dir ) ) {
+			return;
+		}
+		foreach ( new RecursiveIteratorIterator( new RecursiveDirectoryIterator( $dir, FilesystemIterator::SKIP_DOTS ), RecursiveIteratorIterator::CHILD_FIRST ) as $f ) {
+			$f->isDir() ? @rmdir( $f->getPathname() ) : wp_delete_file( $f->getPathname() ); // phpcs:ignore WordPress.PHP.NoSilencedErrors,WordPress.WP.AlternativeFunctions
+		}
+		@rmdir( $dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors,WordPress.WP.AlternativeFunctions
 	}
 
 	/* ---------------------------------------------------------------------
@@ -607,16 +654,20 @@ class Unfold_Workflow {
 		if ( ! empty( $data['meta']['title'] ) ) {
 			wp_update_post( array( 'ID' => $post_id, 'post_title' => sanitize_text_field( $data['meta']['title'] ) ) );
 		}
-		$attached = self::attach_referenced( $post_id, $data );
+		$attached   = self::attach_referenced( $post_id, $data );
+		$zip_purged = self::purge_project_zip( $post_id );
+		if ( class_exists( 'Unfold_SimData' ) ) {
+			Unfold_SimData::get( $post_id, $data );
+		}
 		$job      = get_post_meta( $post_id, '_unfold_job', true );
 		$job      = is_array( $job ) ? $job : array();
 		$job['finished_at'] = time();
 		$job['usage']       = array_map( 'intval', (array) ( $meta['usage'] ?? array() ) );
 		update_post_meta( $post_id, '_unfold_job', $job );
 		delete_transient( 'unfold_typical_read' );
-		self::log( $post_id, 'extracted', sanitize_text_field( $meta['model'] ?? '' ), array( 'attached' => $attached, 'schema_errors' => count( $errors ) ) );
+		self::log( $post_id, 'extracted', sanitize_text_field( $meta['model'] ?? '' ), array( 'attached' => $attached, 'zip_purged' => $zip_purged, 'schema_errors' => count( $errors ) ) );
 		self::set_state( $post_id, 'review' );
-		return array( 'errors' => $errors, 'attached' => $attached );
+		return array( 'errors' => $errors, 'attached' => $attached, 'zip_purged' => $zip_purged );
 	}
 
 	public static function fail_job( $post_id, $message ) {
@@ -628,8 +679,9 @@ class Unfold_Workflow {
 	}
 
 	/**
-	 * Copy images / CSV / video referenced by the project data from the ZIP into the
-	 * media library, attached to the project. Matching is by file name.
+	 * Copy referenced images and CSV/TSV data files (including simulation CSVs) from
+	 * the ZIP into the media library, attached to the project. Videos and core source
+	 * files are intentionally skipped so server storage stays lean.
 	 */
 	public static function attach_referenced( $post_id, $data ) {
 		$zip_file = self::zip_path( $post_id );
@@ -651,6 +703,18 @@ class Unfold_Workflow {
 				}
 			}
 		}
+		if ( is_array( $data['subsystems'] ?? null ) ) {
+			foreach ( $data['subsystems'] as $s ) {
+				if ( ! is_array( $s['sim']['data'] ?? null ) ) {
+					continue;
+				}
+				foreach ( $s['sim']['data'] as $d ) {
+					if ( is_array( $d ) && isset( $d['file'] ) && is_string( $d['file'] ) ) {
+						$wanted[] = $d['file'];
+					}
+				}
+			}
+		}
 		$wanted = array_filter( array_unique( array_map( 'wp_basename', $wanted ) ) );
 		if ( ! $wanted ) {
 			return 0;
@@ -668,8 +732,11 @@ class Unfold_Workflow {
 		$tmp   = self::project_dir( $post_id ) . '/attach';
 		wp_mkdir_p( $tmp );
 		foreach ( self::manifest( $post_id )['files'] ?? array() as $f ) {
-			$base = wp_basename( $f['path'] );
-			if ( ! in_array( $base, $wanted, true ) || isset( $have[ $base ] ) || $f['blocked'] || $f['size'] > self::MAX_ATTACH_BYTES || ! in_array( $f['kind'], array( 'image', 'video', 'data' ), true ) ) {
+			$base       = wp_basename( $f['path'] );
+			$ext        = strtolower( pathinfo( $base, PATHINFO_EXTENSION ) );
+			$is_image   = ( 'image' === $f['kind'] );
+			$is_csv     = ( 'data' === $f['kind'] && in_array( $ext, array( 'csv', 'tsv' ), true ) );
+			if ( ! in_array( $base, $wanted, true ) || isset( $have[ $base ] ) || $f['blocked'] || $f['size'] > self::MAX_ATTACH_BYTES || ( ! $is_image && ! $is_csv ) ) {
 				continue;
 			}
 			$type = wp_check_filetype( $base );
@@ -763,13 +830,13 @@ class Unfold_Workflow {
 			$f = $files[ $name ] ?? null;
 			if ( ! $f ) {
 				$notes[ $name ] = __( 'Not found in the ZIP. Check the file name.', 'unfold' );
-			} elseif ( in_array( $ext, self::UNPLAYABLE_VIDEO, true ) ) {
-				$notes[ $name ] = __( 'This video format does not play in web browsers. Convert it to MP4 and upload again.', 'unfold' );
-			} elseif ( ! empty( $f['blocked'] ) || ! in_array( $f['kind'], array( 'image', 'video' ), true ) ) {
-				$notes[ $name ] = __( 'Not an image or video Unfold can show (PNG, JPG, GIF, WebP, MP4, WebM).', 'unfold' );
+			} elseif ( 'video' === $f['kind'] || in_array( $ext, self::UNPLAYABLE_VIDEO, true ) ) {
+				$notes[ $name ] = __( 'Videos are not stored on the server to save space (only images and CSV data files are kept).', 'unfold' );
+			} elseif ( ! empty( $f['blocked'] ) || 'image' !== $f['kind'] ) {
+				$notes[ $name ] = __( 'Not an image Unfold can show (PNG, JPG, GIF, WebP).', 'unfold' );
 			} elseif ( $f['size'] > self::MAX_ATTACH_BYTES ) {
 				/* translators: 1: file size in MB, 2: limit in MB */
-				$notes[ $name ] = sprintf( __( 'Too large to show (%1$s MB, the limit is %2$s MB). Upload a shorter or compressed version.', 'unfold' ), number_format_i18n( $f['size'] / 1048576, 1 ), (int) ( self::MAX_ATTACH_BYTES / 1048576 ) );
+				$notes[ $name ] = sprintf( __( 'Too large to show (%1$s MB, the limit is %2$s MB). Upload a smaller image.', 'unfold' ), number_format_i18n( $f['size'] / 1048576, 1 ), (int) ( self::MAX_ATTACH_BYTES / 1048576 ) );
 			} else {
 				$notes[ $name ] = __( 'Not copied from the ZIP yet. It is copied when the AI reader finishes.', 'unfold' );
 			}
