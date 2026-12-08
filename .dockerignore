@@ -1,0 +1,9 @@
+.git
+.github
+node_modules
+vendor
+tests
+workers
+deploy/lab
+*.log
+*.zip
