@@ -382,8 +382,39 @@ class Unfold_Rest {
 			ob_end_clean();
 		}
 		nocache_headers();
+		$size  = (int) filesize( $file );
+		$range = isset( $_SERVER['HTTP_RANGE'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_RANGE'] ) ) : '';
+		header( 'Accept-Ranges: bytes' );
 		header( 'Content-Type: application/zip' );
-		header( 'Content-Length: ' . filesize( $file ) );
+		if ( $size > 0 && preg_match( '/^bytes=(\d+)-(\d*)$/', $range, $m ) ) {
+			$start = (int) $m[1];
+			$end   = '' !== $m[2] ? min( (int) $m[2], $size - 1 ) : ( $size - 1 );
+			if ( $start >= $size || $start > $end ) {
+				status_header( 416 );
+				header( 'Content-Range: bytes */' . $size );
+				exit;
+			}
+			$len = $end - $start + 1;
+			status_header( 206 );
+			header( 'Content-Range: bytes ' . $start . '-' . $end . '/' . $size );
+			header( 'Content-Length: ' . $len );
+			$fh = fopen( $file, 'rb' ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+			if ( $fh ) {
+				fseek( $fh, $start ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+				$left = $len;
+				while ( $left > 0 && ! feof( $fh ) ) {
+					$buf = fread( $fh, min( 65536, $left ) ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+					if ( false === $buf || '' === $buf ) {
+						break;
+					}
+					echo $buf; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+					$left -= strlen( $buf );
+				}
+				fclose( $fh ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+			}
+			exit;
+		}
+		header( 'Content-Length: ' . $size );
 		readfile( $file ); // phpcs:ignore WordPress.WP.AlternativeFunctions
 		exit;
 	}

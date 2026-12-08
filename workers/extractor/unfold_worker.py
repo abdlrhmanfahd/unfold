@@ -1913,9 +1913,28 @@ class Site:
         return r.json()
 
     def zip(self, job: dict) -> bytes:
-        r = self.s.get(self.route(f"/worker/jobs/{job['project_id']}/zip"), params={"job": job["job_id"]}, timeout=600)
-        r.raise_for_status()
-        return r.content
+        url = self.route(f"/worker/jobs/{job['project_id']}/zip")
+        params = {"job": job["job_id"]}
+        chunk = 16 * 1024 * 1024  # Stay under Cloud Run's 32 MiB HTTP/1.1 response limit.
+        buf = bytearray()
+        offset = 0
+        total = None
+        while total is None or offset < total:
+            headers = {"Range": f"bytes={offset}-{offset + chunk - 1}"}
+            r = self.s.get(url, params=params, headers=headers, timeout=600)
+            r.raise_for_status()
+            buf.extend(r.content)
+            if r.status_code != 206:
+                break
+            cr = r.headers.get("Content-Range", "")
+            m = re.match(r"^bytes\s+(\d+)-(\d+)/(\d+)$", cr)
+            if not m:
+                break
+            offset = int(m.group(2)) + 1
+            total = int(m.group(3))
+            if not r.content:
+                break
+        return bytes(buf)
 
     def progress(self, job: dict, stage: str, label: str, pct: int, detail: str = "", chars: int = 0) -> None:
         try:
