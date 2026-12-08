@@ -100,10 +100,21 @@
 					+ '<li><span class="uf-gemini-num">3</span><span>Pick your Gemini model (used for extraction &amp; cover images) and save.</span></li>'
 				+ '</ol>'
 			+ '</div>'
+			+ '<div class="uf-gemini-guide" data-uf-groq-guide' + ( prov === 'openai_compat' ? '' : ' hidden' ) + '>'
+				+ '<div class="uf-gemini-head">'
+					+ '<span class="uf-gemini-badge">Groq · Free &amp; Ultra-Fast API Key</span>'
+					+ '<a class="uf-gemini-cta" data-uf-groq-cta href="https://console.groq.com/keys" target="_blank" rel="noopener noreferrer">Get Free Groq API Key ↗</a>'
+				+ '</div>'
+				+ '<ol class="uf-gemini-steps">'
+					+ '<li><span class="uf-gemini-num">1</span><span>Open Groq Console via the button above and sign in with Google or GitHub (free, no card).</span></li>'
+					+ '<li><span class="uf-gemini-num">2</span><span>Click <strong>Create API Key</strong>, copy your <code>gsk_…</code> key, and paste it below.</span></li>'
+					+ '<li><span class="uf-gemini-num">3</span><span>Pick <code>llama-3.3-70b-versatile</code> (finishes in seconds) and click <strong>Save AI settings</strong>.</span></li>'
+				+ '</ol>'
+			+ '</div>'
 			+ '<div class="uf-field-row">'
 			+ '<label class="uf-field"><span>Provider</span><select data-uf-ai-provider>'
 				+ '<option value="gemini"' + ( prov === 'gemini' ? ' selected' : '' ) + '>Google Gemini (AI Studio Free — Primary)</option>'
-				+ '<option value="openai_compat"' + ( prov === 'openai_compat' ? ' selected' : '' ) + '>OpenAI-Compatible (Groq / OpenRouter / OpenAI)</option>'
+				+ '<option value="openai_compat"' + ( prov === 'openai_compat' ? ' selected' : '' ) + '>Groq (Free &amp; Fast API Key) / OpenAI-Compatible</option>'
 				+ '<option value="anthropic"' + ( prov === 'anthropic' ? ' selected' : '' ) + '>Anthropic (Claude)</option>'
 				+ '<option value="ollama"' + ( prov === 'ollama' ? ' selected' : '' ) + '>Ollama (Local Server)</option>'
 			+ '</select></label>'
@@ -111,7 +122,7 @@
 			+ '<input type="text" data-uf-ai-model-custom placeholder="Enter custom model ID" value="" hidden></label>'
 			+ '</div>'
 			+ '<label class="uf-field"><span>API Key <small>(paste your key to auto-detect provider &amp; load models)</small></span>'
-			+ '<input type="password" autocomplete="new-password" data-uf-ai-key placeholder="' + esc( u.has_key ? 'Saved (…' + ( u.key_hint || '****' ) + ') — leave blank to keep' : 'Paste your Gemini key (AIza…) or provider key' ) + '" value="">'
+			+ '<input type="password" autocomplete="new-password" data-uf-ai-key placeholder="' + esc( u.has_key ? 'Saved (…' + ( u.key_hint || '****' ) + ') — leave blank to keep' : 'Paste your Gemini (AIza…) or Groq (gsk_…) key' ) + '" value="">'
 			+ '<span class="uf-ai-status" data-uf-ai-status' + ( u.has_key ? '' : ' hidden' ) + '>Saved on your account (…' + esc( u.key_hint || '****' ) + ')</span></label>'
 			+ '<label class="uf-field" data-uf-ai-url-row' + ( prov === 'openai_compat' || prov === 'ollama' ? '' : ' hidden' ) + '><span>Base URL</span><input type="url" data-uf-ai-url placeholder="https://api.groq.com/openai/v1" value="' + esc( u.base_url || '' ) + '"></label>'
 			+ '<p class="uf-ai-img-note" data-uf-ai-img-note></p>'
@@ -125,6 +136,7 @@
 
 		var byokBox = host.querySelector( '[data-uf-ai-byok]' ),
 			geminiGuide = host.querySelector( '[data-uf-gemini-guide]' ),
+			groqGuide = host.querySelector( '[data-uf-groq-guide]' ),
 			imgNote = host.querySelector( '[data-uf-ai-img-note]' ),
 			provEl = host.querySelector( '[data-uf-ai-provider]' ),
 			modelSel = host.querySelector( '[data-uf-ai-model-select]' ),
@@ -162,6 +174,7 @@
 
 		function syncProviderUI( nextProv ) {
 			if ( geminiGuide ) geminiGuide.hidden = nextProv !== 'gemini';
+			if ( groqGuide ) groqGuide.hidden = nextProv !== 'openai_compat';
 			if ( imgNote ) {
 				imgNote.textContent = nextProv === 'gemini'
 					? 'Cover illustrations are generated with the same Gemini model and key you pick above.'

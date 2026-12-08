@@ -548,7 +548,7 @@ class Unfold_Workflow {
 	public static function queue_extraction( $post_id ) {
 		update_post_meta( $post_id, '_unfold_job', array( 'id' => wp_generate_uuid4(), 'queued_at' => time(), 'claimed_at' => null, 'error' => null ) );
 		self::set_state( $post_id, 'queued' );
-		self::launch_extractor();
+		self::launch_extractor( $post_id );
 	}
 
 	/**
@@ -558,7 +558,13 @@ class Unfold_Workflow {
 	 * own token and AI credentials (never passed through WordPress). Skipped while a worker is
 	 * already polling (a separate lab server, or one started a moment ago).
 	 */
-	public static function launch_extractor() {
+	public static function launch_extractor( $post_id = 0 ) {
+		if ( $post_id > 0 && getenv( 'K_SERVICE' ) && class_exists( 'Unfold_AI' ) ) {
+			$ai = Unfold_AI::resolve_for_job( $post_id );
+			if ( is_array( $ai ) && 'ollama' === ( $ai['provider'] ?? '' ) ) {
+				return false; // Ollama runs on the external lab PC GPU worker, not inside Cloud Run.
+			}
+		}
 		$is_win = ( 'Windows' === PHP_OS_FAMILY );
 		if ( ! defined( 'UNFOLD_EXTRACT_PYTHON' ) || ! defined( 'UNFOLD_EXTRACT_WORKER' ) ) {
 			return false;
