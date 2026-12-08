@@ -19,7 +19,7 @@ class Unfold_AI {
 	);
 
 	const CURATED_MODELS = array(
-		'gemini'        => array( 'gemini-4-hydrogen', 'gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash', 'gemini-2.5-flash-image' ),
+		'gemini'        => array( 'gemini-4-hydrogen', 'gemini-3.1-pro-preview', 'gemini-3.1-flash-lite-preview' ),
 		'openai_compat' => array(
 			'llama-3.3-70b-versatile',
 			'llama-3.1-8b-instant',
@@ -361,6 +361,25 @@ class Unfold_AI {
 		return 'http' === $scheme && in_array( $host, array( 'localhost', '127.0.0.1', '::1' ), true );
 	}
 
+	/** Only allow Gemini 3.1+ and Gemini 4+ generation models (drop legacy <3.1 and non-text models). */
+	public static function is_supported_gemini_model( $id ) {
+		$low = strtolower( trim( (string) $id ) );
+		if ( '' === $low || 0 !== strpos( $low, 'gemini-' ) ) {
+			return false;
+		}
+		foreach ( array( 'embedding', 'aqa', 'imagen', 'veo', 'tts', 'audio', 'robotics', 'computer-use', 'deep-research', 'image' ) as $skip ) {
+			if ( false !== strpos( $low, $skip ) ) {
+				return false;
+			}
+		}
+		if ( ! preg_match( '/^gemini-(\d+)(?:\.(\d+))?(?:-|$)/', $low, $m ) ) {
+			return false;
+		}
+		$major = (int) $m[1];
+		$minor = isset( $m[2] ) && '' !== $m[2] ? (int) $m[2] : 0;
+		return $major >= 4 || ( 3 === $major && $minor >= 1 );
+	}
+
 	/** Fetch live models available for a provider + key, falling back cleanly to curated defaults. */
 	public static function fetch_models( $provider, $base_url = '', $api_key = '' ) {
 		$provider = sanitize_key( (string) $provider );
@@ -393,7 +412,7 @@ class Unfold_AI {
 					$name    = (string) ( $m['name'] ?? '' );
 					if ( in_array( 'generateContent', $methods, true ) && 0 === strpos( $name, 'models/' ) ) {
 						$id = sanitize_text_field( substr( $name, 7 ) );
-						if ( '' !== $id && false === stripos( $id, 'embedding' ) ) {
+						if ( self::is_supported_gemini_model( $id ) ) {
 							$live[] = $id;
 						}
 					}

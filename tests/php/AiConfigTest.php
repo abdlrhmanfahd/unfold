@@ -130,4 +130,18 @@ final class AiConfigTest extends TestCase {
 		$this->assertFalse( $res['live'] );
 		$this->assertSame( Unfold_AI::CURATED_MODELS['gemini'], $res['models'] );
 	}
+
+	public function test_is_supported_gemini_model_filters_below_3_1(): void {
+		$this->assertTrue( Unfold_AI::is_supported_gemini_model( 'gemini-4-hydrogen' ) );
+		$this->assertTrue( Unfold_AI::is_supported_gemini_model( 'gemini-3.1-pro-preview' ) );
+		$this->assertTrue( Unfold_AI::is_supported_gemini_model( 'gemini-3.1-flash-lite-preview' ) );
+		$this->assertTrue( Unfold_AI::is_supported_gemini_model( 'gemini-3.5-pro' ) );
+
+		$this->assertFalse( Unfold_AI::is_supported_gemini_model( 'gemini-3.0-pro' ) );
+		$this->assertFalse( Unfold_AI::is_supported_gemini_model( 'gemini-2.5-pro' ) );
+		$this->assertFalse( Unfold_AI::is_supported_gemini_model( 'gemini-2.5-flash' ) );
+		$this->assertFalse( Unfold_AI::is_supported_gemini_model( 'gemini-2.0-flash' ) );
+		$this->assertFalse( Unfold_AI::is_supported_gemini_model( 'gemini-1.5-pro' ) );
+		$this->assertFalse( Unfold_AI::is_supported_gemini_model( 'gemini-embedding-001' ) );
+	}
 }

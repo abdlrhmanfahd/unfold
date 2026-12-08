@@ -1128,11 +1128,10 @@ class LLMClient:
             return DEFAULT_ANTHROPIC_MODEL
         return "local_rules"
 
-    def _gemini_json(self, system: str, parts: list[dict], max_tokens: int, on_progress=None, timeout: int = 120) -> tuple[dict, dict]:
+    def _gemini_json(self, system: str, parts: list[dict], max_tokens: int, on_progress=None, timeout: int = 300) -> tuple[dict, dict]:
         key = self.api_key or os.environ.get("GEMINI_API_KEY") or read_secret_file("gemini-key.txt")
         if not key:
             raise RuntimeError("Missing GEMINI_API_KEY (or gemini-key.txt). Get a free key from Google AI Studio.")
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent"
         g_parts: list[dict] = []
         for p in parts:
             if p["type"] == "pdf":
@@ -1140,67 +1139,85 @@ class LLMClient:
             else:
                 g_parts.append({"text": p["text"]})
 
-        messages = [{"role": "user", "parts": g_parts}]
-        usage = {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0}
-        for attempt in (1, 2):
-            if on_progress:
-                detail = "Sending PDF & files…" if attempt == 1 else "Repairing JSON formatting…"
-                on_progress("ai", f"AI reading with {self.model}…", 45 if attempt == 1 else 75, detail, 0)
-            payload = {
-                "system_instruction": {"parts": [{"text": system}]},
-                "contents": messages,
-                "generationConfig": {
-                    "responseMimeType": "application/json",
-                    "maxOutputTokens": max_tokens,
-                    "temperature": 0.0,
-                },
-            }
-            r = None
-            last_req_err = None
-            for try_idx in range(3):
-                try:
-                    r = requests.post(url, headers={"x-goog-api-key": key}, json=payload, timeout=timeout)
-                    last_req_err = None
-                except (requests.Timeout, requests.ConnectionError) as exc:
-                    last_req_err = exc
-                    r = None
-                    log.warning("gemini request error (%s), retrying...", type(exc).__name__)
-                    if try_idx < 2:
-                        if on_progress:
-                            on_progress("ai", f"Waiting for {self.model}…", 50, "Connection timed out, retrying…", 0)
-                        time.sleep(3 * (try_idx + 1))
-                        continue
-                    raise
-                if r.status_code not in (500, 502, 503, 504) or try_idx == 2:
-                    break
-                log.warning("gemini returned HTTP %s, retrying...", r.status_code)
-                if on_progress:
-                    on_progress("ai", f"Waiting for {self.model}…", 50, f"Temporary HTTP {r.status_code}, retrying…", 0)
-                time.sleep(3 * (try_idx + 1))
-            if last_req_err is not None:
-                raise last_req_err
-            if r.status_code in (401, 403):
-                raise RuntimeError("Gemini API key is invalid or unauthorized. Check GEMINI_API_KEY.")
-            if r.status_code == 429:
-                raise RuntimeError("Gemini free-tier rate limit reached. Try again in a minute.")
-            r.raise_for_status()
-            body = r.json()
-            um = body.get("usageMetadata") or {}
-            usage["input_tokens"] += int(um.get("promptTokenCount") or 0)
-            usage["output_tokens"] += int(um.get("candidatesTokenCount") or 0)
-            cands = body.get("candidates") or []
-            if not cands:
-                raise RuntimeError("Gemini returned no candidates.")
-            text = "".join(pt.get("text", "") for pt in (cands[0].get("content", {}).get("parts") or []))
+        models_to_try = [self.model]
+        if self.model != DEFAULT_GEMINI_MODEL:
+            models_to_try.append(DEFAULT_GEMINI_MODEL)
+
+        last_exc: Exception | None = None
+        for model_name in models_to_try:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
+            messages = [{"role": "user", "parts": g_parts}]
+            usage = {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0}
             try:
-                return parse_json(text), {"model": self.model, "usage": usage}
-            except json.JSONDecodeError as e:
-                if attempt == 2:
-                    raise RuntimeError(f"Gemini returned invalid JSON ({e.msg}).")
-                messages = messages + [
-                    {"role": "model", "parts": [{"text": text}]},
-                    {"role": "user", "parts": [{"text": f"Invalid JSON ({e.msg}). Reply with the complete corrected JSON object only."}]},
-                ]
+                for attempt in (1, 2):
+                    if on_progress:
+                        detail = "Sending PDF & files…" if attempt == 1 else "Repairing JSON formatting…"
+                        on_progress("ai", f"AI reading with {model_name}…", 45 if attempt == 1 else 75, detail, 0)
+                    payload = {
+                        "system_instruction": {"parts": [{"text": system}]},
+                        "contents": messages,
+                        "generationConfig": {
+                            "responseMimeType": "application/json",
+                            "maxOutputTokens": max_tokens,
+                            "temperature": 0.0,
+                        },
+                    }
+                    r = None
+                    last_req_err = None
+                    for try_idx in range(3):
+                        try:
+                            r = requests.post(url, headers={"x-goog-api-key": key}, json=payload, timeout=(20, timeout))
+                            last_req_err = None
+                        except (requests.Timeout, requests.ConnectionError) as exc:
+                            last_req_err = exc
+                            r = None
+                            log.warning("gemini %s request error (%s), retrying...", model_name, type(exc).__name__)
+                            if try_idx < 2:
+                                if on_progress:
+                                    on_progress("ai", f"Waiting for {model_name}…", 50, "Connection timed out, retrying…", 0)
+                                time.sleep(3 * (try_idx + 1))
+                                continue
+                            raise
+                        if r.status_code not in (500, 502, 503, 504) or try_idx == 2:
+                            break
+                        log.warning("gemini returned HTTP %s, retrying...", r.status_code)
+                        if on_progress:
+                            on_progress("ai", f"Waiting for {model_name}…", 50, f"Temporary HTTP {r.status_code}, retrying…", 0)
+                        time.sleep(3 * (try_idx + 1))
+                    if last_req_err is not None:
+                        raise last_req_err
+                    if r.status_code in (401, 403):
+                        raise RuntimeError("Gemini API key is invalid or unauthorized. Check GEMINI_API_KEY.")
+                    if r.status_code == 429:
+                        raise RuntimeError("Gemini free-tier rate limit reached. Try again in a minute.")
+                    r.raise_for_status()
+                    body = r.json()
+                    um = body.get("usageMetadata") or {}
+                    usage["input_tokens"] += int(um.get("promptTokenCount") or 0)
+                    usage["output_tokens"] += int(um.get("candidatesTokenCount") or 0)
+                    cands = body.get("candidates") or []
+                    if not cands:
+                        raise RuntimeError("Gemini returned no candidates.")
+                    text = "".join(pt.get("text", "") for pt in (cands[0].get("content", {}).get("parts") or []))
+                    try:
+                        return parse_json(text), {"model": model_name, "usage": usage}
+                    except json.JSONDecodeError as e:
+                        if attempt == 2:
+                            raise RuntimeError(f"Gemini returned invalid JSON ({e.msg}).")
+                        messages = messages + [
+                            {"role": "model", "parts": [{"text": text}]},
+                            {"role": "user", "parts": [{"text": f"Invalid JSON ({e.msg}). Reply with the complete corrected JSON object only."}]},
+                        ]
+            except (requests.Timeout, requests.ConnectionError, requests.HTTPError) as exc:
+                last_exc = exc
+                if model_name != models_to_try[-1]:
+                    log.warning("gemini model %s failed (%s); falling back to %s", model_name, exc, models_to_try[-1])
+                    if on_progress:
+                        on_progress("ai", f"Switching to {models_to_try[-1]}…", 52, f"{model_name} timed out/unavailable", 0)
+                    continue
+                raise
+        if last_exc is not None:
+            raise last_exc
         raise RuntimeError("unreachable")
 
     def _ollama_json(self, system: str, parts: list[dict], on_progress=None) -> tuple[dict, dict]:
