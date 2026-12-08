@@ -171,8 +171,12 @@ class Unfold_Rest {
 	}
 
 	public static function project_get( WP_REST_Request $r ) {
-		$err = self::guard( (int) $r['id'] );
-		return $err ?: self::project_payload( (int) $r['id'] );
+		$id  = (int) $r['id'];
+		$err = self::guard( $id );
+		if ( ! $err && 'queued' === Unfold_Workflow::state( $id ) ) {
+			Unfold_Workflow::launch_extractor();
+		}
+		return $err ?: self::project_payload( $id );
 	}
 
 	public static function project_save( WP_REST_Request $r ) {

@@ -74,4 +74,14 @@ if ! wp --allow-root --path="${WP_ROOT}" core is-installed >/dev/null 2>&1; then
     echo "[unfold] Bootstrap complete."
 fi
 
+# 8. Ensure a persistent worker token exists and export it for the built-in AI extractor.
+TOKEN_FILE="${DATA_DIR}/worker-token.txt"
+HAS_HASH="$(wp --allow-root --path="${WP_ROOT}" option get unfold_worker_token_hash 2>/dev/null || true)"
+if [ ! -s "${TOKEN_FILE}" ] || [ -z "${HAS_HASH}" ]; then
+    wp --allow-root --path="${WP_ROOT}" eval 'echo Unfold_Settings::rotate_worker_token();' > "${TOKEN_FILE}"
+    chmod 600 "${TOKEN_FILE}" 2>/dev/null || true
+    chown www-data:www-data "${TOKEN_FILE}" 2>/dev/null || true
+fi
+export UNFOLD_WORKER_TOKEN="$(tr -d '\r\n' < "${TOKEN_FILE}")"
+
 exec apache2-foreground
