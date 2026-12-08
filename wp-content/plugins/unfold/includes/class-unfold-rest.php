@@ -311,6 +311,7 @@ class Unfold_Rest {
 			'job_id'     => $claim['job']['id'],
 			'report'     => get_post_meta( $id, '_unfold_report', true ),
 			'files'      => $man['files'],
+			'zip_path'   => Unfold_Workflow::zip_path( $id ),
 			'zip_url'    => rest_url( self::NS . '/worker/jobs/' . $id . '/zip' ),
 			'schema'     => Unfold_Validator::schema(),
 			'ai'         => Unfold_AI::resolve_for_job( $id ),

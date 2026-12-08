@@ -904,9 +904,14 @@ def _extract_metrics(pages: list[tuple[int, str]]) -> list[dict]:
     return metrics
 
 
-def local_rules_extract(zip_bytes: bytes, files: list[dict], report: str | None) -> tuple[dict, dict]:
+def _open_zip(zip_src: bytes | str) -> zipfile.ZipFile:
+    """Open a ZIP either directly from a local file path (low RAM, no HTTP) or from in-memory bytes."""
+    return zipfile.ZipFile(zip_src if isinstance(zip_src, str) else io.BytesIO(zip_src))
+
+
+def local_rules_extract(zip_bytes: bytes | str, files: list[dict], report: str | None) -> tuple[dict, dict]:
     """Rich zero-AI local extractor producing schema-valid project structure from report & AST."""
-    z = zipfile.ZipFile(io.BytesIO(zip_bytes))
+    z = _open_zip(zip_bytes)
     pages = _parse_report_pages(z, report)
     full_text = "\n\n".join(body for _, body in pages)
     title = _pick_title(pages, report)
@@ -1360,8 +1365,8 @@ class LLMClient:
         raise RuntimeError(f"Unsupported provider: {self.provider}")
 
 
-def build_parts(zip_bytes: bytes, files: list[dict], report: str | None) -> list[dict]:
-    z = zipfile.ZipFile(io.BytesIO(zip_bytes))
+def build_parts(zip_bytes: bytes | str, files: list[dict], report: str | None) -> list[dict]:
+    z = _open_zip(zip_bytes)
     if not report:
         raise ValueError("No report (PDF or Word) was found in the ZIP.")
     data = z.read(report)
@@ -1757,7 +1762,7 @@ def merge_with_skeleton(ai_data: dict, skeleton: dict, files: list[dict] | None 
     return merged
 
 
-def extract_project(client: LLMClient, zip_bytes: bytes, files: list[dict], report: str | None, schema: dict, on_progress=None) -> tuple[dict, dict]:
+def extract_project(client: LLMClient, zip_bytes: bytes | str, files: list[dict], report: str | None, schema: dict, on_progress=None) -> tuple[dict, dict]:
     if on_progress:
         on_progress("scanning", "Scanning archive, CSVs & code (AST)…", 25, f"{len(files)} files in archive", 0)
     if client.provider == "local_rules":
@@ -1830,12 +1835,12 @@ def doc_part(z: zipfile.ZipFile, path: str) -> dict:
     return {"type": "text", "text": f'<document name="{path}">\n{docx_text(data)}\n</document>'}
 
 
-def brief_score(client: LLMClient, zip_bytes: bytes, files: list[dict], report: str | None, title: str) -> dict | None:
+def brief_score(client: LLMClient, zip_bytes: bytes | str, files: list[dict], report: str | None, title: str) -> dict | None:
     if client.provider == "local_rules":
         return None
     if client.provider == "ollama" and os.environ.get("UNFOLD_OLLAMA_BRIEF", "0") != "1":
         return None
-    z = zipfile.ZipFile(io.BytesIO(zip_bytes))
+    z = _open_zip(zip_bytes)
     briefs = find_briefs(files, report)
     if not briefs or not report:
         return None
@@ -2077,8 +2082,13 @@ def handle(site: Site, client: LLMClient, job: dict) -> None:
         site.progress(job, stage, label, pct, detail, chars)
 
     try:
-        report_progress("downloading", "Downloading project ZIP…", 10, f"{len(job.get('files') or [])} files")
-        zip_bytes = site.zip(job)
+        local_zip = job.get("zip_path")
+        if isinstance(local_zip, str) and os.path.isfile(local_zip):
+            report_progress("downloading", "Opening project ZIP…", 10, f"{len(job.get('files') or [])} files")
+            zip_bytes: bytes | str = local_zip
+        else:
+            report_progress("downloading", "Downloading project ZIP…", 10, f"{len(job.get('files') or [])} files")
+            zip_bytes = site.zip(job)
         data, meta = extract_project(active_client, zip_bytes, job["files"], job.get("report"), job["schema"], on_progress=report_progress)
     except (ValueError, RuntimeError, json.JSONDecodeError, KeyError, zipfile.BadZipFile, requests.RequestException) as e:
         log.exception("extraction failed")
