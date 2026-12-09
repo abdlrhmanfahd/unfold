@@ -28,8 +28,7 @@ function Find-Python([string[]]$Candidates) {
 }
 
 $WorldPy = Find-Python @(
-    (Join-Path $RepoRoot 'workers\world\.venv\Scripts\python.exe'),
-    "$env:LOCALAPPDATA\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Local\unfold-session-export\venv\Scripts\python.exe"
+    (Join-Path $RepoRoot 'workers\world\.venv\Scripts\python.exe')
 )
 $ExtractPy = Find-Python @(
     (Join-Path $RepoRoot 'workers\extractor\.venv\Scripts\python.exe'),
@@ -44,11 +43,23 @@ Write-Host "  World worker   : $WorldPy -> $WorldScript"
 Write-Host "  Extractor      : $ExtractPy -> $ExtractScript"
 Write-Host "  Logs           : $LogDir"
 
-$procs = @{}
+$procs   = @{}
+$backoff = @{ 'world' = $RestartDelaySeconds; 'extractor' = $RestartDelaySeconds }
+$nextAt  = @{ 'world' = [DateTime]::MinValue; 'extractor' = [DateTime]::MinValue }
+
+function Rotate-Log([string]$Path) {
+    if ((Test-Path $Path) -and ((Get-Item $Path).Length -gt 5MB)) {
+        $prev = "$Path.prev"
+        Move-Item -Path $Path -Destination $prev -Force
+    }
+}
 
 function Start-Worker([string]$Name, [string]$Exe, [string]$Script) {
-    $outLog = Join-Path $LogDir "$Name.out.log"
-    $errLog = Join-Path $LogDir "$Name.err.log"
+    $ts     = Get-Date -Format 'yyyyMMdd-HHmmss'
+    $outLog = Join-Path $LogDir "$Name-$ts.out.log"
+    $errLog = Join-Path $LogDir "$Name-$ts.err.log"
+    $oldLogs = Get-ChildItem -Path $LogDir -Filter "$Name-*.log" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -Skip 10
+    foreach ($f in $oldLogs) { Remove-Item $f.FullName -Force -ErrorAction SilentlyContinue }
     $p = Start-Process -FilePath $Exe -ArgumentList @('-u', $Script) -WorkingDirectory $RepoRoot -NoNewWindow -PassThru -RedirectStandardOutput $outLog -RedirectStandardError $errLog
     Write-Host "[$(Get-Date -Format 'HH:mm:ss')] Started $Name (PID $($p.Id))"
     return $p
@@ -59,16 +70,22 @@ try {
     $procs['extractor'] = Start-Worker 'extractor' $ExtractPy $ExtractScript
 
     while ($true) {
-        Start-Sleep -Seconds $RestartDelaySeconds
+        Start-Sleep -Seconds ([Math]::Max(1, $RestartDelaySeconds))
+        $now = Get-Date
         foreach ($name in @('world', 'extractor')) {
             $p = $procs[$name]
-            if ($p.HasExited) {
-                Write-Warning "[$(Get-Date -Format 'HH:mm:ss')] Worker '$name' exited with code $($p.ExitCode). Restarting..."
+            if ($p.HasExited -and $now -ge $nextAt[$name]) {
+                $wait = $backoff[$name]
+                Write-Warning "[$(Get-Date -Format 'HH:mm:ss')] Worker '$name' exited with code $($p.ExitCode). Restarting (next backoff ${wait}s)..."
+                $backoff[$name] = [Math]::Min(60, $wait * 2)
+                $nextAt[$name]  = $now.AddSeconds($wait)
                 if ($name -eq 'world') {
                     $procs['world'] = Start-Worker 'world' $WorldPy $WorldScript
                 } else {
                     $procs['extractor'] = Start-Worker 'extractor' $ExtractPy $ExtractScript
                 }
+            } elseif (-not $p.HasExited) {
+                $backoff[$name] = $RestartDelaySeconds
             }
         }
     }

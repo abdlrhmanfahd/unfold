@@ -196,7 +196,7 @@ class Unfold_Rest {
 			$data['review']['instructor_approved'] = false;
 		}
 		Unfold_Store::save( $id, wp_json_encode( $data, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES ) );
-		if ( ! empty( $data['meta']['title'] ) ) {
+		if ( ! empty( $data['meta']['title'] ) && is_string( $data['meta']['title'] ) ) {
 			wp_update_post( array( 'ID' => $id, 'post_title' => sanitize_text_field( $data['meta']['title'] ) ) );
 		}
 		if ( 'failed' === Unfold_Workflow::state( $id ) ) {
@@ -327,7 +327,10 @@ class Unfold_Rest {
 		if ( Unfold_Post_Type::TYPE !== get_post_type( $id ) ) {
 			return new WP_Error( 'unfold_project', 'No such project.', array( 'status' => 404 ) );
 		}
-		$b    = $r->get_json_params();
+		$b = $r->get_json_params();
+		if ( ! empty( $b['job_id'] ) && ! Unfold_Workflow::job_matches( $id, (string) $b['job_id'] ) ) {
+			return new WP_Error( 'unfold_job', 'Job not active.', array( 'status' => 409 ) );
+		}
 		$keep = static function ( $v, $n = 600 ) {
 			return mb_substr( sanitize_text_field( (string) $v ), 0, $n );
 		};
@@ -378,6 +381,9 @@ class Unfold_Rest {
 		if ( ! $file ) {
 			return new WP_Error( 'unfold_nozip', 'ZIP missing.', array( 'status' => 404 ) );
 		}
+		if ( function_exists( 'set_time_limit' ) ) {
+			@set_time_limit( 0 ); // phpcs:ignore Squiz.PHP.DiscouragedFunctions,WordPress.PHP.NoSilencedErrors
+		}
 		while ( ob_get_level() > 0 ) {
 			ob_end_clean();
 		}
@@ -386,6 +392,9 @@ class Unfold_Rest {
 		$range = isset( $_SERVER['HTTP_RANGE'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_RANGE'] ) ) : '';
 		header( 'Accept-Ranges: bytes' );
 		header( 'Content-Type: application/zip' );
+		if ( function_exists( 'set_time_limit' ) ) {
+			@set_time_limit( 0 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		}
 		if ( $size > 0 && preg_match( '/^bytes=(\d+)-(\d*)$/', $range, $m ) ) {
 			$start = (int) $m[1];
 			$end   = '' !== $m[2] ? min( (int) $m[2], $size - 1 ) : ( $size - 1 );
@@ -415,7 +424,14 @@ class Unfold_Rest {
 			exit;
 		}
 		header( 'Content-Length: ' . $size );
-		readfile( $file ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+		$fh = fopen( $file, 'rb' ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+		if ( $fh ) {
+			while ( ! feof( $fh ) ) {
+				echo fread( $fh, 1048576 ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped,WordPress.WP.AlternativeFunctions
+				flush();
+			}
+			fclose( $fh ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+		}
 		exit;
 	}
 
@@ -426,6 +442,7 @@ class Unfold_Rest {
 		if ( ! Unfold_Workflow::job_matches( $id, (string) ( $body['job_id'] ?? '' ) ) ) {
 			return new WP_Error( 'unfold_job', 'Job not active.', array( 'status' => 409 ) );
 		}
+		update_option( 'unfold_worker_seen', time(), false );
 		$job = get_post_meta( $id, '_unfold_job', true );
 		if ( ! is_array( $job ) ) {
 			$job = array();
@@ -448,6 +465,7 @@ class Unfold_Rest {
 		if ( ! Unfold_Workflow::job_matches( $id, (string) ( $body['job_id'] ?? '' ) ) ) {
 			return new WP_Error( 'unfold_job', 'Job not active.', array( 'status' => 409 ) );
 		}
+		update_option( 'unfold_worker_seen', time(), false );
 		if ( ! empty( $body['error'] ) ) {
 			Unfold_Workflow::fail_job( $id, (string) $body['error'] );
 			return array( 'ok' => true );
@@ -466,7 +484,10 @@ class Unfold_Rest {
 		if ( Unfold_Post_Type::TYPE !== get_post_type( $id ) ) {
 			return new WP_Error( 'unfold_project', 'No such project.', array( 'status' => 404 ) );
 		}
-		$b     = $r->get_json_params();
+		$b = $r->get_json_params();
+		if ( ! empty( $b['job_id'] ) && ! Unfold_Workflow::job_matches( $id, (string) $b['job_id'] ) ) {
+			return new WP_Error( 'unfold_job', 'Job not active.', array( 'status' => 409 ) );
+		}
 		$bytes = base64_decode( (string) ( $b['image_base64'] ?? '' ), true ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions
 		if ( false === $bytes || '' === $bytes || strlen( $bytes ) > 10 * 1024 * 1024 ) {
 			return new WP_Error( 'unfold_image', 'Invalid or oversized image payload.', array( 'status' => 400 ) );
@@ -498,7 +519,12 @@ class Unfold_Rest {
 			}
 			return $att_id;
 		}
+		$old_thumb = (int) get_post_thumbnail_id( $id );
 		set_post_thumbnail( $id, $att_id );
+		if ( $old_thumb && $old_thumb !== (int) $att_id && '1' === get_post_meta( $old_thumb, '_unfold_ai_cover', true ) ) {
+			wp_delete_attachment( $old_thumb, true );
+		}
+		update_post_meta( $att_id, '_unfold_ai_cover', '1' );
 		$prompt = mb_substr( sanitize_text_field( (string) ( $b['prompt'] ?? '' ) ), 0, 500 );
 		if ( '' !== $prompt ) {
 			update_post_meta( $id, '_unfold_cover_prompt', $prompt );

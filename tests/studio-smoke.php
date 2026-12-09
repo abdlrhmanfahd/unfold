@@ -259,11 +259,11 @@ try {
 		}
 	} finally {
 		wp_set_current_user( 0 );
+		$wdir = Unfold_Worlds::world_dir( $w_id );
 		foreach ( Unfold_Worlds::drives( $w_id ) as $dr ) {
 			Unfold_Worlds::delete_drive( $dr->ID );
 		}
 		wp_delete_post( $w_id, true );
-		$wdir = Unfold_Workflow::private_root() . '/worlds/world-' . absint( $w_id );
 		if ( is_dir( $wdir ) ) {
 			foreach ( new RecursiveIteratorIterator( new RecursiveDirectoryIterator( $wdir, FilesystemIterator::SKIP_DOTS ), RecursiveIteratorIterator::CHILD_FIRST ) as $f ) {
 				$f->isDir() ? rmdir( $f->getPathname() ) : unlink( $f->getPathname() );

@@ -19,16 +19,20 @@ class Unfold_AI {
 	);
 
 	const CURATED_MODELS = array(
-		'gemini'        => array( 'gemini-4-hydrogen', 'gemini-3.1-pro-preview', 'gemini-3.1-flash-lite-preview' ),
+		'gemini'        => array( 'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.1-pro-preview', 'gemini-3.1-pro', 'gemini-3.1-flash', 'gemini-3.1-flash-lite-preview', 'gemini-3.1-flash-lite' ),
 		'openai_compat' => array(
 			'llama-3.3-70b-versatile',
 			'llama-3.1-8b-instant',
-			'gpt-4o-mini',
+			'meta-llama/llama-4-scout-17b-16e-instruct',
+			'qwen/qwen3-32b',
+			'openrouter/free',
+			'meta-llama/llama-3.3-70b-instruct:free',
+			'qwen/qwen3-235b-a22b:free',
+			'google/gemma-4-27b-it:free',
+			'mistral-small-latest',
 			'gpt-4.1-mini',
-			'deepseek/deepseek-chat-v3-0324:free',
-			'google/gemini-2.0-flash-exp:free',
 		),
-		'ollama'        => array( 'qwen3:32b', 'qwen3:14b', 'qwen3:8b', 'deepseek-r1:32b', 'deepseek-r1:14b', 'deepseek-r1:8b', 'qwen2.5:14b', 'qwen2.5:7b', 'qwen2.5:3b', 'llama3.1:8b' ),
+		'ollama'        => array( 'qwen3:32b', 'qwen3:14b', 'qwen3:8b', 'deepseek-r1:32b', 'deepseek-r1:14b', 'deepseek-r1:8b', 'llama3.3:70b', 'llama3.1:8b' ),
 		'anthropic'     => array( 'claude-sonnet-4-6', 'claude-haiku-4-5', 'claude-opus-4-1' ),
 	);
 
@@ -223,15 +227,17 @@ class Unfold_AI {
 		if ( '' === $model ) {
 			$model = self::DEFAULT_MODELS[ $provider ] ?? '';
 		}
-		$enc = (string) ( $saved['api_key_enc'] ?? '' );
+		$enc     = (string) ( $saved['api_key_enc'] ?? '' );
+		$has_key = '' !== $enc && '' !== self::decrypt_secret( $enc );
 		return array(
-			'mode'      => $mode,
-			'preset_id' => $preset_id,
-			'provider'  => $provider,
-			'model'     => $model,
-			'base_url'  => self::sanitize_base_url( $saved['base_url'] ?? '' ),
-			'has_key'   => '' !== $enc,
-			'key_hint'  => sanitize_text_field( (string) ( $saved['key_hint'] ?? '' ) ),
+			'mode'           => $mode,
+			'preset_id'      => $preset_id,
+			'provider'       => $provider,
+			'model'          => $model,
+			'base_url'       => self::sanitize_base_url( $saved['base_url'] ?? '' ),
+			'has_key'        => $has_key,
+			'key_unreadable' => '' !== $enc && ! $has_key,
+			'key_hint'       => $has_key ? sanitize_text_field( (string) ( $saved['key_hint'] ?? '' ) ) : '',
 		);
 	}
 
@@ -245,17 +251,6 @@ class Unfold_AI {
 		if ( ! is_array( $prev ) ) {
 			$prev = array();
 		}
-		$api_key_enc = (string) ( $prev['api_key_enc'] ?? '' );
-		$key_hint    = (string) ( $prev['key_hint'] ?? '' );
-		if ( ! empty( $input['clear_key'] ) ) {
-			$api_key_enc = '';
-			$key_hint    = '';
-		} elseif ( isset( $input['api_key'] ) && is_string( $input['api_key'] ) && '' !== trim( $input['api_key'] ) ) {
-			$plain       = trim( $input['api_key'] );
-			$api_key_enc = self::encrypt_secret( $plain );
-			$key_hint    = self::key_hint( $plain );
-		}
-
 		$cur  = self::get_user_config( $user_id );
 		$mode = sanitize_key( (string) ( $input['mode'] ?? $cur['mode'] ) );
 		if ( ! in_array( $mode, array( 'preset', 'byok' ), true ) ) {
@@ -265,6 +260,22 @@ class Unfold_AI {
 		if ( ! in_array( $provider, self::BYOK_PROVIDERS, true ) ) {
 			$provider = 'gemini';
 		}
+
+		$api_key_enc = (string) ( $prev['api_key_enc'] ?? '' );
+		$key_hint    = (string) ( $prev['key_hint'] ?? '' );
+		if ( ! empty( $input['clear_key'] ) ) {
+			$api_key_enc = '';
+			$key_hint    = '';
+		} elseif ( isset( $input['api_key'] ) && is_string( $input['api_key'] ) && '' !== trim( $input['api_key'] ) ) {
+			$plain       = trim( $input['api_key'] );
+			$api_key_enc = self::encrypt_secret( $plain );
+			$key_hint    = '' !== $api_key_enc ? self::key_hint( $plain ) : '';
+		} elseif ( isset( $prev['provider'] ) && (string) $prev['provider'] !== $provider ) {
+			// Clear stale key belonging to a different provider when switching without a new key.
+			$api_key_enc = '';
+			$key_hint    = '';
+		}
+
 		$model    = sanitize_text_field( (string) ( $input['model'] ?? $cur['model'] ) );
 		$base_url = array_key_exists( 'base_url', $input )
 			? self::sanitize_base_url( $input['base_url'] )
@@ -286,22 +297,39 @@ class Unfold_AI {
 		return self::get_user_config( $user_id );
 	}
 
-	/** Save the AI mode chosen for a specific project job. */
+	/** Save the AI mode chosen for a specific project job (snapshotted at queue time). */
 	public static function save_project_choice( $post_id, $choice, $user_id = 0 ) {
 		$post_id = (int) $post_id;
 		$user_id = (int) $user_id ?: (int) get_post_field( 'post_author', $post_id );
+		$cfg     = self::get_user_config( $user_id );
 		if ( ! is_array( $choice ) ) {
-			$cfg    = self::get_user_config( $user_id );
-			$choice = array( 'mode' => $cfg['mode'], 'preset_id' => $cfg['preset_id'] );
+			$choice = array(
+				'mode'      => $cfg['mode'],
+				'preset_id' => $cfg['preset_id'],
+				'provider'  => $cfg['provider'],
+				'model'     => $cfg['model'],
+				'base_url'  => $cfg['base_url'],
+			);
 		}
 		$mode = sanitize_key( (string) ( $choice['mode'] ?? 'byok' ) );
 		if ( ! in_array( $mode, array( 'preset', 'byok' ), true ) ) {
 			$mode = 'byok';
 		}
-		$stored = array(
+		$provider = sanitize_key( (string) ( $choice['provider'] ?? $cfg['provider'] ) );
+		if ( ! in_array( $provider, self::BYOK_PROVIDERS, true ) ) {
+			$provider = $cfg['provider'];
+		}
+		$model    = sanitize_text_field( (string) ( $choice['model'] ?? '' ) );
+		$base_url = array_key_exists( 'base_url', $choice )
+			? self::sanitize_base_url( $choice['base_url'] )
+			: (string) $cfg['base_url'];
+		$stored   = array(
 			'mode'      => $mode,
 			'preset_id' => sanitize_key( (string) ( $choice['preset_id'] ?? '' ) ),
 			'user_id'   => $user_id,
+			'provider'  => $provider,
+			'model'     => '' !== $model ? $model : ( ( $provider === $cfg['provider'] && '' !== $cfg['model'] ) ? $cfg['model'] : ( self::DEFAULT_MODELS[ $provider ] ?? '' ) ),
+			'base_url'  => $base_url,
 		);
 		update_post_meta( $post_id, self::POST_META_CHOICE, $stored );
 		return $stored;
@@ -320,10 +348,12 @@ class Unfold_AI {
 			if ( '' !== $pid && ! empty( $presets[ $pid ]['enabled'] ) ) {
 				$p = $presets[ $pid ];
 				return array(
-					'provider' => $p['provider'],
-					'model'    => $p['model'],
-					'base_url' => (string) ( $p['base_url'] ?? '' ),
-					'api_key'  => self::decrypt_secret( (string) ( $p['api_key_enc'] ?? '' ) ),
+					'mode'           => 'preset',
+					'use_server_key' => true,
+					'provider'       => $p['provider'],
+					'model'          => $p['model'],
+					'base_url'       => (string) ( $p['base_url'] ?? '' ),
+					'api_key'        => self::decrypt_secret( (string) ( $p['api_key_enc'] ?? '' ) ),
 				);
 			}
 			$mode = 'byok';
@@ -331,34 +361,74 @@ class Unfold_AI {
 		$uid      = ! empty( $choice['user_id'] ) ? (int) $choice['user_id'] : (int) get_post_field( 'post_author', $post_id );
 		$saved    = $uid > 0 ? get_user_meta( $uid, self::USER_META_KEY, true ) : array();
 		$saved    = is_array( $saved ) ? $saved : array();
-		$provider = sanitize_key( (string) ( $saved['provider'] ?? 'gemini' ) );
+		$provider = sanitize_key( (string) ( $choice['provider'] ?? ( $saved['provider'] ?? 'gemini' ) ) );
 		if ( ! in_array( $provider, self::BYOK_PROVIDERS, true ) ) {
 			$provider = 'gemini';
 		}
-		$model = sanitize_text_field( (string) ( $saved['model'] ?? '' ) );
+		$model = sanitize_text_field( (string) ( $choice['model'] ?? ( $saved['model'] ?? '' ) ) );
 		if ( '' === $model ) {
 			$model = self::DEFAULT_MODELS[ $provider ] ?? '';
 		}
+		$base_url = array_key_exists( 'base_url', $choice )
+			? self::sanitize_base_url( $choice['base_url'] )
+			: self::sanitize_base_url( $saved['base_url'] ?? '' );
+		$saved_provider = sanitize_key( (string) ( $saved['provider'] ?? '' ) );
+		$api_key        = ( '' === $saved_provider || $saved_provider === $provider )
+			? self::decrypt_secret( (string) ( $saved['api_key_enc'] ?? '' ) )
+			: '';
 		return array(
-			'provider' => $provider,
-			'model'    => $model,
-			'base_url' => self::sanitize_base_url( $saved['base_url'] ?? '' ),
-			'api_key'  => self::decrypt_secret( (string) ( $saved['api_key_enc'] ?? '' ) ),
+			'mode'           => 'byok',
+			'use_server_key' => false,
+			'provider'       => $provider,
+			'model'          => $model,
+			'base_url'       => $base_url,
+			'api_key'        => $api_key,
 		);
 	}
 
-	private static function is_safe_model_endpoint( $url ) {
+	private static function is_safe_model_endpoint( $url, $allow_local = false ) {
 		$clean = self::sanitize_base_url( $url );
 		if ( '' === $clean ) {
 			return false;
 		}
 		$parts  = parse_url( $clean ); // phpcs:ignore WordPress.WP.AlternativeFunctions
 		$scheme = strtolower( (string) ( $parts['scheme'] ?? '' ) );
-		$host   = strtolower( (string) ( $parts['host'] ?? '' ) );
-		if ( 'https' === $scheme ) {
-			return '' !== $host;
+		$host   = strtolower( trim( (string) ( $parts['host'] ?? '' ), '[]' ) );
+		if ( '' === $host || ! empty( $parts['user'] ) || ! empty( $parts['pass'] ) ) {
+			return false;
 		}
-		return 'http' === $scheme && in_array( $host, array( 'localhost', '127.0.0.1', '::1' ), true );
+		$is_local_host = in_array( $host, array( 'localhost', '127.0.0.1', '::1' ), true );
+		if ( $allow_local ) {
+			if ( 'http' === $scheme ) {
+				$port = (int) ( $parts['port'] ?? 80 );
+				return $is_local_host && in_array( $port, array( 80, 11434 ), true );
+			}
+			return 'https' === $scheme;
+		}
+		if ( 'https' !== $scheme || $is_local_host ) {
+			return false;
+		}
+		if ( preg_match( '/\.(local|internal|localhost)$/i', $host ) ) {
+			return false;
+		}
+		if ( filter_var( $host, FILTER_VALIDATE_IP ) ) {
+			return false !== filter_var( $host, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE );
+		}
+		if ( function_exists( 'gethostbynamel' ) ) {
+			$ips = @gethostbynamel( $host ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			if ( is_array( $ips ) ) {
+				foreach ( $ips as $ip ) {
+					if ( false === filter_var( $ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE ) ) {
+						return false;
+					}
+				}
+			}
+		}
+		return true;
+	}
+
+	private static function remote_get( $url, $args = array() ) {
+		return function_exists( 'wp_safe_remote_get' ) ? wp_safe_remote_get( $url, $args ) : wp_remote_get( $url, $args );
 	}
 
 	/** Only allow Gemini 3.1+ and Gemini 4+ generation models (drop legacy <3.1 and non-text models). */
@@ -399,9 +469,12 @@ class Unfold_AI {
 			if ( '' === $api_key ) {
 				return array( 'models' => $curated, 'live' => false, 'error' => '' );
 			}
-			$res = wp_remote_get(
-				add_query_arg( 'key', $api_key, 'https://generativelanguage.googleapis.com/v1beta/models' ),
-				array( 'timeout' => 8 )
+			$res = self::remote_get(
+				'https://generativelanguage.googleapis.com/v1beta/models?pageSize=100',
+				array(
+					'timeout' => 8,
+					'headers' => array( 'x-goog-api-key' => $api_key ),
+				)
 			);
 			if ( is_wp_error( $res ) ) {
 				$err = $res->get_error_message();
@@ -422,7 +495,7 @@ class Unfold_AI {
 			}
 		} elseif ( 'ollama' === $provider ) {
 			$base = self::sanitize_base_url( $base_url ) ?: 'http://127.0.0.1:11434';
-			if ( self::is_safe_model_endpoint( $base ) ) {
+			if ( self::is_safe_model_endpoint( $base, true ) ) {
 				$res = wp_remote_get( $base . '/api/tags', array( 'timeout' => 5 ) );
 				if ( is_wp_error( $res ) ) {
 					$err = $res->get_error_message();
@@ -437,11 +510,13 @@ class Unfold_AI {
 				} else {
 					$err = 'HTTP ' . (int) wp_remote_retrieve_response_code( $res );
 				}
+			} else {
+				$err = 'Unsafe Ollama endpoint URL.';
 			}
 		} elseif ( 'openai_compat' === $provider ) {
 			$base = self::sanitize_base_url( $base_url ) ?: 'https://api.groq.com/openai/v1';
-			if ( '' !== $api_key && self::is_safe_model_endpoint( $base ) ) {
-				$res = wp_remote_get(
+			if ( '' !== $api_key && self::is_safe_model_endpoint( $base, false ) ) {
+				$res = self::remote_get(
 					$base . '/models',
 					array(
 						'timeout' => 8,
@@ -461,9 +536,11 @@ class Unfold_AI {
 				} else {
 					$err = 'HTTP ' . (int) wp_remote_retrieve_response_code( $res );
 				}
+			} elseif ( '' !== $api_key ) {
+				$err = 'Base URL must use public HTTPS.';
 			}
 		} elseif ( 'anthropic' === $provider && '' !== $api_key ) {
-			$res = wp_remote_get(
+			$res = self::remote_get(
 				'https://api.anthropic.com/v1/models',
 				array(
 					'timeout' => 8,

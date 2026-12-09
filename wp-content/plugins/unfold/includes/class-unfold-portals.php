@@ -51,6 +51,9 @@ class Unfold_Portals {
 	}
 
 	public static function ensure_pages() {
+		if ( get_option( 'unfold_pages_version' ) === '2' && is_array( get_option( 'unfold_pages' ) ) ) {
+			return;
+		}
 		$pages = get_option( 'unfold_pages', array() );
 		// The workspace used to be the "My projects" page: reuse it.
 		if ( ! empty( $pages['student'] ) && empty( $pages['workspace'] ) && get_post( $pages['student'] ) ) {
@@ -85,6 +88,7 @@ class Unfold_Portals {
 		if ( $dirty ) {
 			update_option( 'unfold_pages', $pages );
 		}
+		update_option( 'unfold_pages_version', '2', true );
 	}
 
 	public static function url( $key, $args = array() ) {
@@ -408,6 +412,9 @@ class Unfold_Portals {
 
 	/** The instructor only decides: accept, or return with notes. */
 	private static function review_screen( $id ) {
+		if ( 'trash' === get_post_status( $id ) || ( ! Unfold_Workflow::can_view( $id ) && 'publish' !== get_post_status( $id ) ) ) {
+			return self::shell( __( 'Not available', 'unfold' ), __( 'Review', 'unfold' ), '<p class="uf-muted">' . esc_html__( 'This project is not assigned to you or could not be found.', 'unfold' ) . '</p>' );
+		}
 		$state = Unfold_Workflow::state( $id );
 		$data  = Unfold_Store::get( $id );
 		if ( ! $data ) {

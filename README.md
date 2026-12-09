@@ -5,11 +5,12 @@ Interactive engineering project presenter built as a WordPress plugin (`wp-conte
 ## Features
 
 - **KAU University Email Verification (No Brevo)**: Restricts sign-ups to `@kau.edu.sa` and `@stu.kau.edu.sa`, verifying ownership with both a 6-digit OTP code and confirmation link using generic SMTP (`wp-admin → Projects → Settings`), plus Unfold-themed sign-in, forgot/reset password, and show/hide password toggles.
-- **Flexible AI Project Extraction + Free Fallbacks**:
-  - Admin-configured **Built-in AI Presets** (`Lab Local Ollama`, `Lab Gemini Free`, or campus internal OpenAI-compatible LLMs).
-  - **Per-user BYOK** (encrypted at rest per account) with key auto-detection and live model loading.
-  - **Quick Extract (No AI)** AST/report parser producing schema-valid drafts offline.
-- **Automatic AI Cover Illustration**: Generates a clean 2D vector illustration for each extracted project and attaches it as the project's featured cover image.
+- **Flexible AI Project Extraction (Gemini 3.1+/4 & Free Cloud APIs)**:
+  - Primary **Google Gemini** (`gemini-4-hydrogen`, `gemini-4-carbon`, `gemini-3.1-pro`, `gemini-3.1-flash`, `gemini-3.1-flash-lite`) with free AI Studio key guide and automatic fallback chain.
+  - **One-click Free APIs quick-pick & direct "Get Free API Key ↗" links** in the Workspace and Settings for **Google Gemini**, **Groq** (`llama-3.3-70b-versatile`, `llama-4-scout`, `qwen3-32b`), **OpenRouter** (`openrouter/free`, `llama-3.3-70b-instruct:free`, `qwen3-235b-a22b:free`, `gemma-4-27b-it:free`), **Cerebras**, and **Mistral**.
+  - Admin-configured **Built-in AI Presets** (`Lab Local Ollama`, `Lab Gemini Free`, or `Lab Groq / OpenAI-Compatible`).
+  - **Per-user BYOK** (encrypted at rest per account) with key prefix auto-detection (`AIza`, `gsk_`, `sk-or-`, `csk-`, `sk-ant-`, `sk-`) and live model loading.
+- **Automatic AI Cover Illustration**: Generates a clean 2D vector illustration for each extracted project using `gemini-3.1-pro-image` / `gemini-3.1-flash-image` / `gemini-3.1-flash-lite-image`, OpenAI `gpt-image-1.5` / `gpt-image-1`, or free cloud fallback (`flux` / `gptimage`) and attaches it as the featured cover image.
 - **3D World Worker**: Automatically converts uploaded driving recordings into browser-playable 3D scenes (`workers/world/`).
 
 ## Repository Structure
@@ -19,6 +20,7 @@ Interactive engineering project presenter built as a WordPress plugin (`wp-conte
 - `workers/extractor/` — Free AI + local-rules extractor & cover illustration worker (`unfold_worker.py`).
 - `workers/world/` — 3D world pipeline worker (`world_worker.py`).
 - `deploy/lab/` — Computer lab bootstrap kit (`setup-lab.ps1`, `start-lab.ps1`, `install-scheduled-tasks.ps1`, `Caddyfile`, `nginx-unfold.conf`).
+- `deploy/cloudrun/` — Cloud Run deployment kit (`Dockerfile`, `cloudbuild.yaml`, `entrypoint.sh`, Apache config).
 - `tests/` — PHPUnit unit tests, JS/schema/theme integrity tests, Python worker tests, and Studio smoke test.
 
 ## Hosting on a Computer Lab PC (1-Command Transfer)
@@ -35,7 +37,7 @@ cd unfold
 .\deploy\lab\setup-lab.ps1
 ```
 
-`setup-lab.ps1` automatically creates repo-local Python `.venv` environments, installs **Ollama** and pulls `qwen2.5:7b` (offline, zero API cost), enables the `Lab Local Ollama` preset, and registers boot auto-start tasks. See [deploy/lab/README.md](deploy/lab/README.md) for full details and firewall/LAN proxy setup.
+`setup-lab.ps1` automatically creates repo-local Python `.venv` environments, installs **Ollama** and pulls `qwen3:8b` (offline, zero API cost), enables the `Lab Local Ollama` preset, and registers boot auto-start tasks. See [deploy/lab/README.md](deploy/lab/README.md) for full details and firewall/LAN proxy setup.
 
 ## Running Tests & Checks
 

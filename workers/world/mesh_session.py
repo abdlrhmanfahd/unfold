@@ -50,55 +50,70 @@ def quat_to_R(w, x, y, z):
 
 def scans_from_bag(session: str, out: str, say):
     """Every LiDAR scan at full density, placed with the poses map_session already found."""
-    path = json.load(open(os.path.join(out, "path.json")))
-    meta = json.load(open(os.path.join(out, "map.json")))
+    with open(os.path.join(out, "path.json"), encoding="utf-8") as fh:
+        path = json.load(fh)
+    with open(os.path.join(out, "map.json"), encoding="utf-8") as fh:
+        meta = json.load(fh)
     R_level = np.array(meta["R_sensor_to_level"], np.float64)
     t0 = meta["t0_epoch"]
     pt = np.array(path["t"]) + t0
-    bag = Bag(os.path.join(session, "bag", "bag_0.db3"))
-    imu = [decode_imu(b) for b in bag.iter(TOPIC_IMU)]
-    it = np.array([s.t for s in imu])
-    gyro = np.array([s.gyro for s in imu])
-    total = max(1, bag.count(TOPIC_LIDAR))
-    pts, orig = [], []
-    for k, blob in enumerate(bag.iter(TOPIC_LIDAR)):
-        stamp, _, p = decode_lidar(blob)
-        if len(p) == 0:
-            continue
-        j = int(np.argmin(np.abs(pt - stamp)))
-        if abs(pt[j] - stamp) > 0.03:
-            continue
-        xyz = np.stack([p["x"], p["y"], p["z"]], 1).astype(np.float64)
-        rng = np.linalg.norm(xyz, axis=1)
-        keep = (rng > RANGE_MIN) & (rng < RANGE_MAX)
-        xyz, dt = xyz[keep], p["offset_time"][keep] * 1e-9
-        g = np.clip(np.searchsorted(it, stamp), 0, len(it) - 1)
-        w = gyro[g:g + 22].mean(0)
-        xyz = xyz + np.cross(w[None, :] * dt[:, None], xyz)          # same de-skew as the map
-        R = quat_to_R(path["qw"][j], path["qx"][j], path["qy"][j], path["qz"][j])
-        o = np.array([path["x"][j], path["y"][j], path["z"][j]], np.float32)
-        P = ((xyz @ R_level.T).astype(np.float32)) @ R.T + o
-        # one point per 2.5 cm cube is plenty for 5 cm voxels
-        q = np.floor(P / 0.025).astype(np.int64)
-        _, first = np.unique(q, axis=0, return_index=True)
-        pts.append(P[first])
-        orig.append(o)
-        if k % 100 == 0:
-            say(0.15 * k / total, "reading")
+    if not len(pt):
+        return [], []
+    with Bag(os.path.join(session, "bag", "bag_0.db3")) as bag:
+        imu = [decode_imu(b) for b in bag.iter(TOPIC_IMU)]
+        if not imu:
+            raise RuntimeError("No IMU messages in bag")
+        order = np.argsort([s.t for s in imu])
+        it = np.array([imu[i].t for i in order])
+        gyro = np.array([imu[i].gyro for i in order])
+        total = max(1, bag.count(TOPIC_LIDAR))
+        pts, orig = [], []
+        for k, blob in enumerate(bag.iter(TOPIC_LIDAR)):
+            stamp, _, p = decode_lidar(blob)
+            if len(p) == 0:
+                continue
+            j = int(np.argmin(np.abs(pt - stamp)))
+            if abs(pt[j] - stamp) > 0.03:
+                continue
+            xyz = np.stack([p["x"], p["y"], p["z"]], 1).astype(np.float64)
+            rng = np.linalg.norm(xyz, axis=1)
+            keep = (rng > RANGE_MIN) & (rng < RANGE_MAX)
+            xyz = xyz[keep]
+            if not len(xyz):
+                continue
+            dt = np.clip(p["offset_time"][keep] * 1e-9, 0.0, 0.2)
+            g = np.clip(np.searchsorted(it, stamp), 0, len(it) - 1)
+            w = gyro[g:g + 22].mean(0)
+            xyz = xyz + np.cross(w[None, :] * dt[:, None], xyz)          # same de-skew as the map
+            R = quat_to_R(path["qw"][j], path["qx"][j], path["qy"][j], path["qz"][j])
+            o = np.array([path["x"][j], path["y"][j], path["z"][j]], np.float32)
+            P = ((xyz @ R_level.T).astype(np.float32)) @ R.T + o
+            # one point per 2.5 cm cube is plenty for 5 cm voxels
+            q = np.floor(P / 0.025).astype(np.int64)
+            _, first = np.unique(q, axis=0, return_index=True)
+            pts.append(P[first])
+            orig.append(o)
+            if k % 100 == 0:
+                say(0.15 * k / total, "reading")
     return pts, orig
 
 
 def scans_from_bundles(out: str):
     """The lighter live-scan bundles (every 2nd scan, 5000 points) when the recording is not at hand."""
-    path = json.load(open(os.path.join(out, "path.json")))
-    sc = json.load(open(os.path.join(out, "scans.json")))
+    with open(os.path.join(out, "path.json"), encoding="utf-8") as fh:
+        path = json.load(fh)
+    with open(os.path.join(out, "scans.json"), encoding="utf-8") as fh:
+        sc = json.load(fh)
     px, py, pz, pt = (np.array(path[k]) for k in ("x", "y", "z", "t"))
     pts, orig = [], []
+    if not len(pt):
+        return pts, orig
     chunk_id, buf = -1, None
     for k in range(len(sc["t"])):
         if sc["c"][k] != chunk_id:
             chunk_id = sc["c"][k]
-            buf = open(os.path.join(out, sc["chunks"][chunk_id]), "rb").read()
+            with open(os.path.join(out, sc["chunks"][chunk_id]), "rb") as fh:
+                buf = fh.read()
         o, m = sc["o"][k], sc["n"][k]
         p = np.stack([np.frombuffer(buf, "<i2", m, o + 2 * m * a) for a in range(3)], 1).astype(np.float32) / 100
         j = min(len(pt) - 1, int(np.searchsorted(pt, sc["t"][k])))
@@ -111,12 +126,14 @@ def fuse_scans(out: str, pts, orig, carve_every: int = 2, full: bool = False, pr
     """Fuse world-frame scan bundles/bags into one continuous TSDF mesh in `out`."""
     say = progress or (lambda f, s: None)
     t_start = time.time()
+    if not pts:
+        raise RuntimeError("No scan points available for mesh reconstruction")
     allp = np.concatenate(pts)
     zlo, zhi = np.percentile(allp[:, 2], [0.3, 99.7])
     # Keep fused TSDF grid under ~280M voxels even on huge multi-wing worlds.
     span = np.array([allp[:, 0].max() - allp[:, 0].min(), allp[:, 1].max() - allp[:, 1].min(), zhi - zlo], np.float64)
     v = float(voxel)
-    while int(np.prod(np.ceil((span + 8 * v) / v) + 1)) > 280_000_000 and v < 0.12:
+    while int(np.prod(np.ceil((span + 8 * v) / v) + 1)) > 280_000_000:
         v = round(v + 0.01, 3)
     lo = np.array([allp[:, 0].min(), allp[:, 1].min(), zlo], np.float32) - 4 * v
     hi = np.array([allp[:, 0].max(), allp[:, 1].max(), zhi], np.float32) + 4 * v
@@ -382,7 +399,7 @@ def flatten_walls(V, N, skip, tol=0.12, max_tilt_deg=35, min_verts=200):
     return V, planes, int(done.sum()), found
 
 
-def wall_blocks(V, F, planes, floor_z, solid, lo, dims, path_xy, thick=0.10, gap=0.35, low=(0.1, 1.6), clear=0.5):
+def wall_blocks(V, F, planes, floor_z, solid, lo, dims, path_xy, thick=0.10, gap=0.35, low=(0.1, 1.6), clear=0.5, voxel=VOXEL):
     """Clean wall blocks in place of the scanned skin, only where a flat wall was clearly found.
 
     Openings are looked for low down (between low[0] and low[1] above the floor), because a doorway
@@ -393,7 +410,7 @@ def wall_blocks(V, F, planes, floor_z, solid, lo, dims, path_xy, thick=0.10, gap
     flat = solid.ravel()
 
     def is_solid(X):
-        g = np.floor((X - lo) / VOXEL).astype(np.int64)
+        g = np.floor((X - lo) / voxel).astype(np.int64)
         ok = (g >= 0).all(-1) & (g < dims).all(-1)
         g = np.where(ok[..., None], g, 0)
         return ok & flat[(g[..., 0] * dims[1] + g[..., 1]) * dims[2] + g[..., 2]]
@@ -522,6 +539,8 @@ def finish(out, tsum, wsum, lo, dims, n_scans, full, t_start, say, voxel=VOXEL):
         say(0.8 + 0.1 * b / dims[0], "surface")
     solid = (wsum >= W_MIN) & (tsum < 0)
     del tsum, wsum
+    if not verts or not faces:
+        raise RuntimeError("No surface triangles extracted from TSDF volume")
     V = np.concatenate(verts) * voxel + lo
     F = np.concatenate(faces)
 
@@ -562,17 +581,20 @@ def finish(out, tsum, wsum, lo, dims, n_scans, full, t_start, say, voxel=VOXEL):
             n_planes += p
             n_wall += w
     V, F, n_floor_tris = floor_sheet(out, floor_z, F, V, on_floor)
-    pth = json.load(open(os.path.join(out, "path.json")))
+    with open(os.path.join(out, "path.json"), encoding="utf-8") as fh:
+        pth = json.load(fh)
     pxy = np.c_[pth["x"], pth["y"]]
-    F, BV, BF, n_blocks = wall_blocks(V, F, planes, floor_z, solid, lo, dims, pxy)
+    F, BV, BF, n_blocks = wall_blocks(V, F, planes, floor_z, solid, lo, dims, pxy, voxel=voxel)
     # Nothing can stand where the car drove: clear a lane along the path (car width + margin,
     # up to door height) of any scanned surface, e.g. a half-open door or a door frame.
-    cen = V[F].mean(1)
-    dlane, _ = cKDTree(pxy).query(cen[:, :2], distance_upper_bound=0.25)
-    hz = cen[:, 2] - floor_z(cen[:, :2])
-    in_lane = (dlane < 0.2) & (hz > 0.04) & (hz < 1.8)
-    F = F[~in_lane]
-    n_lane = int(in_lane.sum())
+    n_lane = 0
+    if len(F) and len(pxy):
+        cen = V[F].mean(1)
+        dlane, _ = cKDTree(pxy).query(cen[:, :2], distance_upper_bound=0.25)
+        hz = cen[:, 2] - floor_z(cen[:, :2])
+        in_lane = (dlane < 0.2) & (hz > 0.04) & (hz < 1.8)
+        F = F[~in_lane]
+        n_lane = int(in_lane.sum())
     F, n_specks2 = drop_specks(V, F, min_area=0.15)
     n_specks += n_specks2
     V, F, n_holes = fill_small_holes(V, F)
@@ -601,19 +623,22 @@ def finish(out, tsum, wsum, lo, dims, n_scans, full, t_start, say, voxel=VOXEL):
     coloured = 0.0
     mb, rb = os.path.join(out, "map.bin"), os.path.join(out, "map_rgb.bin")
     if os.path.isfile(mb) and os.path.isfile(rb):
-        b = open(mb, "rb").read()
+        with open(mb, "rb") as fh:
+            b = fh.read()
         n = len(b) // 8
-        if os.path.getsize(rb) == 4 * n:
+        if n > 0 and os.path.getsize(rb) == 4 * n:
             MP = np.stack([np.frombuffer(b, "<i2", n, k * 2 * n) for k in range(3)], 1).astype(np.float32) / 100
-            c = np.frombuffer(open(rb, "rb").read(), np.uint8)
+            with open(rb, "rb") as fh:
+                c = np.frombuffer(fh.read(), np.uint8)
             seen = c[3 * n:] > 0
-            C = np.stack([c[:n], c[n:2 * n], c[2 * n:3 * n]], 1)[seen]
-            d, j = cKDTree(MP[seen]).query(V, k=1, distance_upper_bound=0.2)
-            ok = np.isfinite(d)
-            col[ok] = C[j[ok]]
-            coloured = float(ok.mean())
+            if seen.any():
+                C = np.stack([c[:n], c[n:2 * n], c[2 * n:3 * n]], 1)[seen]
+                d, j = cKDTree(MP[seen]).query(V, k=1, distance_upper_bound=0.2)
+                ok = np.isfinite(d)
+                col[ok] = C[j[ok]]
+                coloured = float(ok.mean())
 
-    pos = np.round(V * 100).astype("<i2")
+    pos = np.clip(np.round(V * 100), -32768, 32767).astype("<i2")
     with open(os.path.join(out, "mesh.bin"), "wb") as fh:
         fh.write(pos.tobytes())
         fh.write(col.tobytes())
@@ -626,7 +651,8 @@ def finish(out, tsum, wsum, lo, dims, n_scans, full, t_start, say, voxel=VOXEL):
             "tidy": {"wall_blocks": n_blocks, "lane_cleared_tris": n_lane, "specks_removed": n_specks, "holes_filled": n_holes, "floor_sheet_tris": n_floor_tris},
             "format": "int16 pos[3*nv] cm, uint8 rgb[3*nv], uint8 ao[nv], pad to 4, uint32 idx[3*nt]",
             "run_s": round(time.time() - t_start, 1)}
-    json.dump(meta, open(os.path.join(out, "mesh.json"), "w"), indent=1)
+    with open(os.path.join(out, "mesh.json"), "w", encoding="utf-8") as fh:
+        json.dump(meta, fh, indent=1)
     return meta
 
 

@@ -1,5 +1,5 @@
 /* 3D worlds: instructor list + simulation screen. */
-.ufw,.ufw-screen,.ufw-public,.ufw-worlds{--ink:#0F1720;--dim:#566270;--line:#DCE2E8;--line2:#C5CED8;--panel:#F5F7F9;--signal:#0B8A7A;--soft:#E3F5F1;--warn:#B54708;--bad:#B42318;
+.ufw,.ufw-screen,.ufw-public,.ufw-worlds{--ink:#0F1720;--dim:#566270;--line:#DCE2E8;--line2:#C5CED8;--panel:#F5F7F9;--signal:#087567;--soft:#E3F5F1;--warn:#B54708;--bad:#B42318;
   font-family:Onest,system-ui,sans-serif;color:var(--ink)}
 
 /* ---------- list ---------- */
@@ -86,9 +86,9 @@
 .ufw-sim button:focus-visible,.ufw-sim input:focus-visible,.ufw button:focus-visible{outline:2px solid var(--signal);outline-offset:2px}
 @media (max-width:640px){
   .ufw-stage{aspect-ratio:3/4;min-height:0}
-  .ufw-modes{max-width:calc(100% - 24px);flex-wrap:wrap;border-radius:14px}
+  .ufw-modes{top:88px;max-width:calc(100% - 24px);flex-wrap:wrap;border-radius:14px}
   .ufw-inset{width:42%}
-  .ufw-toggles{top:96px;bottom:auto;right:auto;left:12px}
+  .ufw-toggles{top:50px;bottom:auto;right:auto;left:12px}
   .ufw-hud{bottom:12px;max-width:52%;flex-wrap:wrap}
   .ufw-bar{border-radius:16px}
   .ufw-speed{margin-left:auto}
@@ -96,7 +96,7 @@
 
 /* ---------- open, publish ---------- */
 .ufw-btn--go{background:var(--signal);border-color:var(--signal)}
-.ufw-btn--go:hover{background:#0A7A6C}
+.ufw-btn--go:hover{background:#065E53;border-color:#065E53}
 .ufw-btn--pub{background:#fff;color:var(--signal);border-color:var(--signal)}
 .ufw-head .ufw-pill{text-decoration:none;align-self:center}
 .ufw-live{display:inline-flex;align-items:center;gap:.35rem;font-size:13px;color:var(--signal);text-decoration:none;font-weight:600}

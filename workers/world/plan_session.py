@@ -30,14 +30,20 @@ HIT_MIN, OCC_RATIO = 3, 0.35
 
 def build_plan(out: str, progress=None) -> dict:
     say = progress or (lambda f, s: None)
-    path = json.load(open(os.path.join(out, "path.json")))
-    sc = json.load(open(os.path.join(out, "scans.json")))
+    with open(os.path.join(out, "path.json"), encoding="utf-8") as fh:
+        path = json.load(fh)
+    with open(os.path.join(out, "scans.json"), encoding="utf-8") as fh:
+        sc = json.load(fh)
     px, py, pz, pt = (np.array(path[k]) for k in ("x", "y", "z", "t"))
-    meta = json.load(open(os.path.join(out, "map.json")))
+    with open(os.path.join(out, "map.json"), encoding="utf-8") as fh:
+        meta = json.load(fh)
 
     # LiDAR height above the floor is fixed on the car: measure it once, under the car.
-    b = open(os.path.join(out, "map.bin"), "rb").read()
+    with open(os.path.join(out, "map.bin"), "rb") as fh:
+        b = fh.read()
     n = len(b) // 8
+    if n == 0:
+        raise RuntimeError("map.bin is empty")
     mx = np.frombuffer(b, "<i2", n, 0) / 100
     my = np.frombuffer(b, "<i2", n, 2 * n) / 100
     mz = np.frombuffer(b, "<i2", n, 4 * n) / 100
@@ -62,7 +68,8 @@ def build_plan(out: str, progress=None) -> dict:
     for k in range(total):
         c = sc["c"][k]
         if c not in chunks:
-            chunks = {c: open(os.path.join(out, sc["chunks"][c]), "rb").read()}
+            with open(os.path.join(out, sc["chunks"][c]), "rb") as fh:
+                chunks = {c: fh.read()}
         buf, o, m = chunks[c], sc["o"][k], sc["n"][k]
         x = np.frombuffer(buf, "<i2", m, o) / 100
         y = np.frombuffer(buf, "<i2", m, o + 2 * m) / 100
@@ -77,8 +84,11 @@ def build_plan(out: str, progress=None) -> dict:
         dx, dy = x - sx, y - sy
         L = np.hypot(dx, dy)
         # hits
-        hi = ((x - x0) / CELL).astype(int) + ((y - y0) / CELL).astype(int) * W
-        np.add.at(hit, hi, 1)
+        hx = ((x - x0) / CELL).astype(int)
+        hy = ((y - y0) / CELL).astype(int)
+        hok = (hx >= 0) & (hx < W) & (hy >= 0) & (hy < H)
+        if hok.any():
+            np.add.at(hit, hx[hok] + hy[hok] * W, 1)
         # free: samples along each ray up to one cell before the end
         Lc = np.minimum(L, FREE_RANGE)
         steps = np.maximum(0, (Lc / (CELL * 0.5)).astype(int) - 2)
@@ -88,8 +98,12 @@ def build_plan(out: str, progress=None) -> dict:
             first = np.repeat(np.cumsum(steps) - steps, steps)
             s = (np.arange(tot) - first + 0.5) * (CELL * 0.5) / np.maximum(L[ray], 1e-6)
             fx, fy = sx + dx[ray] * s, sy + dy[ray] * s
-            fi = np.unique(((fx - x0) / CELL).astype(int) + ((fy - y0) / CELL).astype(int) * W)
-            free[fi] += 1
+            fx_i = ((fx - x0) / CELL).astype(int)
+            fy_i = ((fy - y0) / CELL).astype(int)
+            fok = (fx_i >= 0) & (fx_i < W) & (fy_i >= 0) & (fy_i < H)
+            if fok.any():
+                fi = np.unique(fx_i[fok] + fy_i[fok] * W)
+                free[fi] += 1
         if k % 100 == 0:
             say(k / total, "plan")
 
@@ -112,7 +126,7 @@ def build_plan(out: str, progress=None) -> dict:
     known = state > 0
     q = np.c_[x0 + (ii[known] + 0.5) * CELL, y0 + (jj[known] + 0.5) * CELL]
     floor_cm = np.zeros((H, W), np.int16)
-    floor_cm[known] = np.round(floor_at(q) * 100).astype(np.int16)
+    floor_cm[known] = np.clip(np.round(floor_at(q) * 100), -32768, 32767).astype(np.int16)
 
     with open(os.path.join(out, "plan.bin"), "wb") as f:
         f.write(state.tobytes())
@@ -121,9 +135,11 @@ def build_plan(out: str, progress=None) -> dict:
             "cell": CELL, "x0": round(float(x0), 3), "y0": round(float(y0), 3), "W": W, "H": H,
             "lidar_height_m": round(h0, 3), "wall_h_m": 1.1,
             "counts": {"floor": int(flo.sum()), "wall": int(occ.sum())}}
-    json.dump(info, open(os.path.join(out, "plan.json"), "w"), indent=1)
+    with open(os.path.join(out, "plan.json"), "w", encoding="utf-8") as fh:
+        json.dump(info, fh, indent=1)
     meta["lidar_height_m"] = round(h0, 3)
-    json.dump(meta, open(os.path.join(out, "map.json"), "w"), indent=1)
+    with open(os.path.join(out, "map.json"), "w", encoding="utf-8") as fh:
+        json.dump(meta, fh, indent=1)
 
     # quick look
     try:

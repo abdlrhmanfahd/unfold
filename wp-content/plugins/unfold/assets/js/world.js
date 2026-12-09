@@ -35,8 +35,9 @@
 	}
 
 	function buildNavGrid( plan, buf, T ) {
-		if ( ! plan || ! buf || ! plan.W || ! plan.H ) return null;
+		if ( ! plan || ! buf || ! plan.W || ! plan.H || ! ( plan.cell > 0 ) ) return null;
 		const W = plan.W, H = plan.H, len = W * H;
+		if ( buf.byteLength < len ) return null;
 		const st = new Uint8Array( buf, 0, len );
 		const fz = buf.byteLength >= len + 2 * len ? new Int16Array( buf.slice( len, len + 2 * len ) ) : null;
 		const m = Array.isArray( T ) && T.length === 16 ? T : [ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 ];
@@ -53,7 +54,7 @@
 		let floorZ = null, sawFloor = false;
 		for ( let g = 0; g < grids.length; g++ ) {
 			const G = grids[ g ];
-			if ( ! G ) continue;
+			if ( ! G || ! ( G.cell > 0 ) ) continue;
 			const dx = wx - G.tx, dy = wy - G.ty;
 			const lx = G.r00 * dx + G.r10 * dy;
 			const ly = G.r01 * dx + G.r11 * dy;
@@ -111,7 +112,7 @@
 
 		// Ackermann turning; allow low-speed responsive yaw so keyboard nudges feel natural
 		const omega = Math.abs( v ) > 0.02 ? ( v / DRIVE.wheelbase ) * Math.tan( steer ) : 0;
-		const yaw = normalizeAngle( ( state.yaw || 0 ) + omega * h );
+		let yaw = normalizeAngle( ( state.yaw || 0 ) + omega * h );
 		const midYaw = ( state.yaw || 0 ) + omega * h * 0.5;
 		const nx = state.x + v * Math.cos( midYaw ) * h;
 		const ny = state.y + v * Math.sin( midYaw ) * h;
@@ -121,9 +122,10 @@
 			x = nx; y = ny;
 		} else {
 			blocked = true;
-			if ( ! hitsWall( grids, nx, y ) ) { x = nx; v *= 0.65; }
-			else if ( ! hitsWall( grids, x, ny ) ) { y = ny; v *= 0.65; }
-			else v = 0;
+			const slideFade = Math.pow( 0.65, h / 0.016 );
+			if ( ! hitsWall( grids, nx, y ) ) { x = nx; v *= slideFade; }
+			else if ( ! hitsWall( grids, x, ny ) ) { y = ny; v *= slideFade; }
+			else { v = 0; yaw = state.yaw || 0; }
 		}
 
 		const cellInfo = grids && grids.length ? sampleGrid( grids, x, y ) : { state: 0, floorZ: null };
@@ -140,7 +142,8 @@
 		const range = maxRange || 10.0;
 		const out = new Float32Array( 3 * rays );
 		if ( ! grids || ! grids.length ) return { points: out, count: 0 };
-		const step = 0.08, zHit = ( floorZ != null ? floorZ : -0.3 ) + DRIVE.lidarHeight;
+		const cell = grids.find( g => g && g.cell > 0 )?.cell || 0.08;
+		const step = Math.min( 0.04, cell * 0.5 ), zHit = ( floorZ != null ? floorZ : -0.3 ) + DRIVE.lidarHeight;
 		let count = 0;
 		for ( let k = 0; k < rays; k++ ) {
 			const a = ( k / rays ) * Math.PI * 2;
@@ -227,7 +230,7 @@
 
 	// merged: all recordings on one timeline, in recording order ("All"); otherwise one recording alone.
 	let merged = true;
-	const durOf = d => d.path.t[ d.path.t.length - 1 ];
+	const durOf = d => ( d.path && d.path.t && d.path.t.length ) ? d.path.t[ d.path.t.length - 1 ] : 0;
 	const offsetOf = d => drives.slice( 0, drives.indexOf( d ) ).reduce( ( s, x ) => s + durOf( x ), 0 );
 	const totalDur = () => drives.reduce( ( s, x ) => s + durOf( x ), 0 );
 	let drives = [], mergedWorld = null, active = null, t = 0, duration = 1, playing = false, speed = 1, view = 'chase', last = 0, mode = 'points';
@@ -367,7 +370,7 @@
 	}
 
 	function buildMap( d, buf ) {
-		const n = buf.byteLength / 8, x = new Int16Array( buf, 0, n ), y = new Int16Array( buf, 2 * n, n ), z = new Int16Array( buf, 4 * n, n );
+		const n = Math.floor( buf.byteLength / 8 ), x = new Int16Array( buf, 0, n ), y = new Int16Array( buf, 2 * n, n ), z = new Int16Array( buf, 4 * n, n );
 		const floor = d.meta.floor_z != null ? d.meta.floor_z : -0.3, cut = floor + ( d.meta.ceiling_cut_m || 1.9 );
 		let nc = 0; for ( let i = 0; i < n; i++ ) if ( z[ i ] / 100 > cut ) nc++;
 		const rgb = d.rgbBuf && d.rgbBuf.byteLength === 4 * n ? new Uint8Array( d.rgbBuf ) : null;
@@ -393,9 +396,12 @@
 			d.camLo = twin( d.mapLo, lo.r ); d.camHi = twin( d.mapHi, hi.r );
 			scene.add( d.camLo, d.camHi );
 		}
+		d.hasMesh = !! d.meshBuf;
 		d.clean = d.meshBuf ? buildSolid( d, M ) : d.planBuf ? buildClean( d.plan, d.planBuf, M ) : new THREE.Group();
 		d.clean.visible = false;
 		scene.add( d.clean );
+		// Release raw downloaded buffers once GPU geometries and navGrid have been built.
+		d.meshBuf = null; d.planBuf = null; d.rgbBuf = null;
 	}
 
 	/**
@@ -410,9 +416,12 @@
 	 */
 	function buildSolid( d, M ) {
 		const { nv, nt } = d.mesh, buf = d.meshBuf;
+		const hasAo = !! d.mesh.ao;
+		const idxOffset = Math.ceil( ( hasAo ? 10 : 9 ) * nv / 4 ) * 4;
+		if ( ! nv || ! nt || buf.byteLength < idxOffset + 12 * nt ) return new THREE.Group();
 		const p16 = new Int16Array( buf, 0, 3 * nv );
-		const hasAo = !! d.mesh.ao, ao8 = hasAo ? new Uint8Array( buf, 9 * nv, nv ) : null;
-		const idx = new Uint32Array( buf, Math.ceil( ( hasAo ? 10 : 9 ) * nv / 4 ) * 4, 3 * nt );
+		const ao8 = hasAo ? new Uint8Array( buf, 9 * nv, nv ) : null;
+		const idx = new Uint32Array( buf, idxOffset, 3 * nt );
 		const pos = new Float32Array( 3 * nv ), col = new Float32Array( 3 * nv );
 		for ( let i = 0; i < 3 * nv; i++ ) pos[ i ] = p16[ i ] / 100;
 		const g = new THREE.BufferGeometry();
@@ -459,7 +468,9 @@
 
 	const WALL_H = 1.1;
 	function buildClean( plan, buf, M ) {
-		const { W, H, cell, x0, y0 } = plan, st = new Uint8Array( buf, 0, W * H ), fz = new Int16Array( buf.slice( W * H, W * H + 2 * W * H ) );
+		const { W, H, cell, x0, y0 } = plan;
+		if ( ! W || ! H || buf.byteLength < W * H ) return new THREE.Group();
+		const st = new Uint8Array( buf, 0, W * H ), fz = buf.byteLength >= 3 * W * H ? new Int16Array( buf.slice( W * H, W * H + 2 * W * H ) ) : new Int16Array( W * H );
 		const P = [], N = [], WC = [], F = [], FN = [];
 		const quad = ( A, Nn, a, b, c2, d2, nx, ny, nz ) => { A.push( ...a, ...b, ...c2, ...a, ...c2, ...d2 ); for ( let k = 0; k < 6; k++ ) Nn.push( nx, ny, nz ); if ( A === P ) for ( let k = 0; k < 6; k++ ) WC.push( ...( nz > 0 ? [ .16, .2, .25 ] : [ .66, .71, .76 ] ) ); };
 		function box( xa, xb, ya, yb, za, zb ) {
@@ -546,8 +557,11 @@
 		const want = i; shownScan = i;
 		p.then( buf => {
 			if ( ! buf || shownScan !== want ) return;
-			const n = S.n[ i ], o = S.o[ i ], x = new Int16Array( buf, o, n ), y = new Int16Array( buf, o + 2 * n, n ), z = new Int16Array( buf, o + 4 * n, n );
-			const geo = scanObj.geometry, P = geo.attributes.position.array, m = Math.min( n, P.length / 3 );
+			const n = S.n[ i ], o = S.o[ i ];
+			if ( ! n || o < 0 || o + 6 * n > buf.byteLength ) return;
+			const aligned = o % 2 === 0, viewBuf = aligned ? buf : buf.slice( o, o + 6 * n ), base = aligned ? o : 0;
+			const x = new Int16Array( viewBuf, base, n ), y = new Int16Array( viewBuf, base + 2 * n, n ), z = new Int16Array( viewBuf, base + 4 * n, n );
+			const geo = scanObj.geometry, P = geo.attributes.position.array, m = Math.min( n, Math.floor( P.length / 3 ) );
 			for ( let k = 0; k < m; k++ ) { P[ 3 * k ] = x[ k ] / 100; P[ 3 * k + 1 ] = y[ k ] / 100; P[ 3 * k + 2 ] = z[ k ] / 100; }
 			geo.attributes.position.needsUpdate = true; geo.setDrawRange( 0, m );
 			scanObj.matrix.copy( matrixFor( d ) ); scanObj.matrixWorldNeedsUpdate = true;
@@ -563,7 +577,10 @@
 	/* ---------- pose at time ---------- */
 	const tmp = new THREE.Vector3();
 	function pose( d, s ) {
-		const P = d.path, i = Math.min( P.t.length - 2, lowerBound( P.t, s ) ), f = Math.max( 0, Math.min( 1, ( s - P.t[ i ] ) / ( ( P.t[ i + 1 ] - P.t[ i ] ) || 1 ) ) );
+		const P = d.path;
+		if ( ! P || ! P.t || ! P.t.length ) return { x: 0, y: 0, z: 0, yaw: 0, i: 0, v: 0, w: 0 };
+		if ( P.t.length < 2 ) return { x: P.x[ 0 ], y: P.y[ 0 ], yaw: P.yaw[ 0 ], i: 0, v: 0, w: 0 };
+		const i = Math.min( P.t.length - 2, lowerBound( P.t, s ) ), f = Math.max( 0, Math.min( 1, ( s - P.t[ i ] ) / ( ( P.t[ i + 1 ] - P.t[ i ] ) || 1 ) ) );
 		let dy = P.yaw[ i + 1 ] - P.yaw[ i ]; if ( dy > Math.PI ) dy -= 2 * Math.PI; if ( dy < -Math.PI ) dy += 2 * Math.PI;
 		const j = Math.max( 0, i - 5 ), k = Math.min( P.t.length - 1, i + 5 ), dt = ( P.t[ k ] - P.t[ j ] ) || 1;
 		let dyw = P.yaw[ k ] - P.yaw[ j ]; while ( dyw > Math.PI ) dyw -= 2 * Math.PI; while ( dyw < -Math.PI ) dyw += 2 * Math.PI;
@@ -587,10 +604,10 @@
 	}
 
 	/* ---------- views ---------- */
-	const fwd = new THREE.Vector3(), up = new THREE.Vector3( 0, 1, 0 );
+	const fwd = new THREE.Vector3(), up = new THREE.Vector3( 0, 1, 0 ), camWant = new THREE.Vector3(), camLookTarget = new THREE.Vector3();
 	function placeCamera( snap ) {
 		fwd.set( Math.cos( car.rotation.y ), 0, -Math.sin( car.rotation.y ) );
-		const c = car.position, want = new THREE.Vector3(), look = new THREE.Vector3();
+		const c = car.position, want = camWant, look = camLookTarget;
 		if ( view === 'chase' ) { want.copy( c ).addScaledVector( fwd, -2.4 ).addScaledVector( up, 1.25 ); look.copy( c ).addScaledVector( fwd, 1.6 ).addScaledVector( up, 0.25 ); camera.fov = 60; }
 		else if ( view === 'top' ) { want.copy( c ).addScaledVector( up, 16 ).addScaledVector( fwd, -0.01 ); look.copy( c ); camera.fov = 50; }
 		else if ( view === 'driver' ) { want.copy( c ).addScaledVector( up, 0.22 ).addScaledVector( fwd, 0.22 ); look.copy( want ).addScaledVector( fwd, 5 ); camera.fov = 75; }
@@ -666,7 +683,7 @@
 			d.trailAll.visible = d.trailDone.visible = simMode !== 'drive' && d === active;
 		} );
 		driveTrailLine.visible = simMode === 'drive';
-		const solid = m === 'clean' && ( ( mergedWorld && mergedWorld.meshBuf ) || drives.some( d => d.meshBuf ) ), L = solid ? LIGHT.clean : LIGHT.normal;
+		const solid = m === 'clean' && ( ( mergedWorld && mergedWorld.hasMesh ) || drives.some( d => d.hasMesh ) ), L = solid ? LIGHT.clean : LIGHT.normal;
 		scene.background = solid ? CLEAN_SKY : m === 'clean' ? CLEAN_BG : null;
 		scene.fog = solid ? CLEAN_FOG : null;
 		hemi.color.set( L.sky ); hemi.groundColor.set( L.ground ); hemi.intensity = L.hemi; sun.intensity = L.sun;
@@ -674,12 +691,13 @@
 	}
 	function draw() {
 		const w = holder.clientWidth, h = holder.clientHeight;
+		if ( ! w || ! h ) return;
 		if ( mode !== 'split' ) { show( mode ); renderer.render( scene, camera ); return; }
-		const half = Math.floor( w / 2 );
-		camera.aspect = half / h; camera.updateProjectionMatrix();
+		const half = Math.floor( w / 2 ), rightW = w - half;
 		renderer.setScissorTest( true );
-		[ [ 'points', 0 ], [ 'clean', half ] ].forEach( ( [ m, x0 ] ) => {
-			show( m ); renderer.setViewport( x0, 0, w - half, h ); renderer.setScissor( x0, 0, w - half, h ); renderer.render( scene, camera );
+		[ [ 'points', 0, half ], [ 'clean', half, rightW ] ].forEach( ( [ m, x0, vw ] ) => {
+			camera.aspect = Math.max( 1, vw ) / h; camera.updateProjectionMatrix();
+			show( m ); renderer.setViewport( x0, 0, vw, h ); renderer.setScissor( x0, 0, vw, h ); renderer.render( scene, camera );
 		} );
 		renderer.setScissorTest( false ); renderer.setViewport( 0, 0, w, h );
 		camera.aspect = w / h; camera.updateProjectionMatrix();
@@ -748,7 +766,7 @@
 			scanObj = new THREE.Points( g, new THREE.PointsMaterial( { color: 0x5EEAD4, size: ( narrow() ? 2.4 : 3 ) * Math.min( window.devicePixelRatio || 1, 2 ), sizeAttenuation: false, transparent: true, opacity: 0.95, depthWrite: false } ) );
 			scanObj.matrixAutoUpdate = false; scanObj.frustumCulled = false; scene.add( scanObj );
 			const esc = s => String( s == null ? '' : s ).replace( /[&<>"']/g, c => ( { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ c ] ) );
-			drivesEl.innerHTML = drives.length > 1 ? '<button type="button" data-drive="all" aria-pressed="true">All</button>' + drives.map( d => '<button type="button" data-drive="' + d.id + '" aria-pressed="false">' + esc( d.name ) + '</button>' ).join( '' ) : '';
+			drivesEl.innerHTML = drives.length > 1 ? '<button type="button" data-drive="all" aria-pressed="true">All</button>' + drives.map( d => '<button type="button" data-drive="' + esc( d.id ) + '" aria-pressed="false">' + esc( d.name ) + '</button>' ).join( '' ) : '';
 			say( '' ); size(); activate( drives[ 0 ] ); requestAnimationFrame( loop );
 		} );
 	} ).catch( e => say( 'The world could not be loaded: ' + e.message ) );

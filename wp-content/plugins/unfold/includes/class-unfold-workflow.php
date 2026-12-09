@@ -165,7 +165,7 @@ class Unfold_Workflow {
 			return false;
 		}
 		$assigned = self::assigned_reviewer( $post_id );
-		return $assigned ? ( $assigned === $user_id ) : true;
+		return $assigned ? ( $assigned === $user_id ) : Unfold_Accounts::can_manage_roles( $user_id );
 	}
 
 	public static function can_view( $post_id ) {
@@ -174,10 +174,16 @@ class Unfold_Workflow {
 	}
 
 	public static function can_edit( $post_id ) {
-		if ( self::can_review( $post_id ) ) {
-			return true;
+		$state = self::state( $post_id );
+		if ( Unfold_Accounts::can_manage_roles() ) {
+			return ! in_array( $state, array( 'queued', 'extracting' ), true );
 		}
-		return self::can_view( $post_id ) && in_array( self::state( $post_id ), self::OWNER_EDITABLE, true );
+		if ( self::can_review( $post_id ) ) {
+			return self::is_owner( $post_id )
+				? ! in_array( $state, array( 'queued', 'extracting' ), true )
+				: in_array( $state, array( 'submitted', 'approved' ), true );
+		}
+		return self::can_view( $post_id ) && in_array( $state, self::OWNER_EDITABLE, true );
 	}
 
 	/* ---------------------------------------------------------------------
@@ -213,10 +219,10 @@ class Unfold_Workflow {
 		return $dir;
 	}
 
-	/** True when the AI reader polled the site in the last two minutes. */
 	/** The AI reader is polling now, or the site can start it by itself (launch_extractor). */
 	public static function reader_available() {
-		return self::reader_running() || ( defined( 'UNFOLD_EXTRACT_PYTHON' ) && defined( 'UNFOLD_EXTRACT_WORKER' ) && function_exists( 'popen' ) );
+		$can_spawn = ( 'Windows' === PHP_OS_FAMILY ) ? function_exists( 'popen' ) : function_exists( 'exec' );
+		return self::reader_running() || ( defined( 'UNFOLD_EXTRACT_PYTHON' ) && defined( 'UNFOLD_EXTRACT_WORKER' ) && $can_spawn );
 	}
 
 	/**
@@ -326,6 +332,19 @@ class Unfold_Workflow {
 		}
 	}
 
+	public static function user_upload_slot_available( $user_id, $max_active = 5 ) {
+		$user_id = (int) $user_id;
+		$active  = 0;
+		foreach ( (array) glob( self::private_root() . '/tmp-*', GLOB_ONLYDIR ) as $dir ) {
+			$id = substr( basename( $dir ), 4 );
+			$u  = get_transient( 'unfold_upload_' . $id );
+			if ( is_array( $u ) && (int) ( $u['user'] ?? 0 ) === $user_id ) {
+				$active++;
+			}
+		}
+		return $active < $max_active;
+	}
+
 	public static function start_upload( $name, $size ) {
 		self::purge_stale_uploads();
 		if ( $size <= 0 || $size > self::MAX_ZIP_BYTES ) {
@@ -333,6 +352,9 @@ class Unfold_Workflow {
 		}
 		if ( 'zip' !== strtolower( pathinfo( $name, PATHINFO_EXTENSION ) ) ) {
 			return new WP_Error( 'unfold_type', __( 'Upload a .zip file.', 'unfold' ), array( 'status' => 400 ) );
+		}
+		if ( ! self::user_upload_slot_available( get_current_user_id() ) ) {
+			return new WP_Error( 'unfold_quota', __( 'Too many uploads in progress. Finish or wait for existing uploads.', 'unfold' ), array( 'status' => 429 ) );
 		}
 		$id = bin2hex( random_bytes( 16 ) );
 		wp_mkdir_p( self::upload_dir( $id ) );
@@ -356,8 +378,31 @@ class Unfold_Workflow {
 		if ( 0 === $len || $len > self::CHUNK_BYTES || $u['received'] + $len > $u['size'] ) {
 			return new WP_Error( 'unfold_chunk', __( 'Invalid chunk.', 'unfold' ), array( 'status' => 400 ) );
 		}
-		file_put_contents( self::upload_dir( $upload_id ) . '/part', $bytes, FILE_APPEND | LOCK_EX ); // phpcs:ignore WordPress.WP.AlternativeFunctions
-		$u['received'] += $len;
+		$part = self::upload_dir( $upload_id ) . '/part';
+		$fh   = @fopen( $part, 'c+b' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors,WordPress.WP.AlternativeFunctions
+		if ( ! $fh ) {
+			return new WP_Error( 'unfold_io', __( 'Could not open upload buffer.', 'unfold' ), array( 'status' => 500 ) );
+		}
+		if ( ! flock( $fh, LOCK_EX ) ) {
+			fclose( $fh ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+			return new WP_Error( 'unfold_io', __( 'Upload is busy, retry shortly.', 'unfold' ), array( 'status' => 409 ) );
+		}
+		clearstatcache( true, $part );
+		$actual = is_file( $part ) ? (int) filesize( $part ) : 0;
+		if ( $actual !== (int) $offset ) {
+			flock( $fh, LOCK_UN );
+			fclose( $fh ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+			return new WP_Error( 'unfold_offset', __( 'Chunk out of order.', 'unfold' ), array( 'status' => 409, 'expected' => $actual ) );
+		}
+		fseek( $fh, $actual );
+		$written = fwrite( $fh, $bytes ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+		fflush( $fh );
+		flock( $fh, LOCK_UN );
+		fclose( $fh ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+		if ( false === $written || $written !== $len ) {
+			return new WP_Error( 'unfold_io', __( 'Failed writing upload chunk.', 'unfold' ), array( 'status' => 500 ) );
+		}
+		$u['received'] = $actual + $len;
 		set_transient( 'unfold_upload_' . $upload_id, $u, DAY_IN_SECONDS );
 		return array( 'received' => $u['received'] );
 	}
@@ -374,6 +419,7 @@ class Unfold_Workflow {
 		if ( (int) $u['received'] !== (int) $u['size'] || ! is_file( $part ) ) {
 			return new WP_Error( 'unfold_incomplete', __( 'The upload is incomplete.', 'unfold' ), array( 'status' => 400 ) );
 		}
+		delete_transient( 'unfold_upload_' . $upload_id );
 
 		$manifest = self::inspect_zip( $part );
 		if ( is_wp_error( $manifest ) ) {
@@ -403,7 +449,10 @@ class Unfold_Workflow {
 		}
 
 		$dest = self::project_dir( $post_id ) . '/upload.zip';
-		rename( $part, $dest ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+		if ( ! @rename( $part, $dest ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors,WordPress.WP.AlternativeFunctions
+			self::cleanup_upload( $upload_id );
+			return new WP_Error( 'unfold_io', __( 'Could not move uploaded archive.', 'unfold' ), array( 'status' => 500 ) );
+		}
 		self::cleanup_upload( $upload_id );
 
 		update_post_meta( $post_id, '_unfold_manifest', $manifest );
@@ -581,7 +630,7 @@ class Unfold_Workflow {
 			return false;
 		}
 		set_transient( 'unfold_extractor_started', 1, 30 );
-		$log = WP_CONTENT_DIR . '/unfold-private/extractor.log';
+		$log = self::private_root() . '/extractor.log';
 		if ( $is_win ) {
 			$q   = static function ( $a ) {
 				return '"' . str_replace( array( '"', '&', '|', '<', '>', '^', '%' ), '', (string) $a ) . '"';
@@ -596,8 +645,9 @@ class Unfold_Workflow {
 		return true;
 	}
 
-	/** Oldest queued job, or a claimed one that timed out. Marks it claimed. */
+	/** Oldest queued job, or a claimed one that timed out. Marks it claimed atomically. */
 	public static function claim_job() {
+		global $wpdb;
 		$query = static function ( $state ) {
 			return get_posts(
 				array(
@@ -614,7 +664,7 @@ class Unfold_Workflow {
 		foreach ( array( 'queued', 'extracting' ) as $target_state ) {
 			foreach ( $query( $target_state ) as $id ) {
 				$job = get_post_meta( $id, '_unfold_job', true );
-				if ( ! is_array( $job ) ) {
+				if ( ! is_array( $job ) || empty( $job['id'] ) ) {
 					continue;
 				}
 				if ( 'extracting' === $target_state ) {
@@ -623,6 +673,21 @@ class Unfold_Workflow {
 					}
 					// Rotate job id so a timed-out worker cannot overwrite a newer run.
 					$job['id'] = wp_generate_password( 24, false, false );
+				}
+				if ( isset( $wpdb ) && method_exists( $wpdb, 'query' ) ) {
+					$updated = $wpdb->query(
+						$wpdb->prepare(
+							"UPDATE {$wpdb->postmeta} SET meta_value = %s WHERE post_id = %d AND meta_key = %s AND meta_value = %s",
+							'extracting',
+							absint( $id ),
+							'_unfold_state',
+							(string) $target_state
+						)
+					);
+					if ( 1 !== (int) $updated ) {
+						continue;
+					}
+					wp_cache_delete( $id, 'post_meta' );
 				}
 				$job['claimed_at'] = time();
 				update_post_meta( $id, '_unfold_job', $job );
@@ -635,7 +700,7 @@ class Unfold_Workflow {
 
 	public static function job_matches( $post_id, $job_id ) {
 		$job = get_post_meta( $post_id, '_unfold_job', true );
-		return is_array( $job ) && hash_equals( (string) $job['id'], (string) $job_id ) && 'extracting' === self::state( $post_id );
+		return is_array( $job ) && ! empty( $job['id'] ) && hash_equals( (string) $job['id'], (string) $job_id ) && 'extracting' === self::state( $post_id );
 	}
 
 	/** Worker result: store the extracted data, attach referenced files, hand to the owner. */
@@ -657,7 +722,7 @@ class Unfold_Workflow {
 		$raw    = wp_json_encode( $data, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES );
 		$errors = Unfold_Store::save( $post_id, $raw );
 
-		if ( ! empty( $data['meta']['title'] ) ) {
+		if ( ! empty( $data['meta']['title'] ) && is_string( $data['meta']['title'] ) ) {
 			wp_update_post( array( 'ID' => $post_id, 'post_title' => sanitize_text_field( $data['meta']['title'] ) ) );
 		}
 		$attached   = self::attach_referenced( $post_id, $data );
@@ -726,6 +791,9 @@ class Unfold_Workflow {
 			return 0;
 		}
 		$have = Unfold_Render::attachments( $post_id );
+		if ( ! class_exists( 'ZipArchive' ) ) {
+			return 0;
+		}
 		$zip  = new ZipArchive();
 		if ( true !== $zip->open( $zip_file, ZipArchive::RDONLY ) ) {
 			return 0;
@@ -796,6 +864,9 @@ class Unfold_Workflow {
 		}
 		$zip->close();
 		@rmdir( $tmp ); // phpcs:ignore WordPress.PHP.NoSilencedErrors,WordPress.WP.AlternativeFunctions
+		if ( $count > 0 ) {
+			Unfold_Render::clear_attachments_cache( $post_id );
+		}
 		return $count;
 	}
 
@@ -859,6 +930,14 @@ class Unfold_Workflow {
 	 * Owner & instructor actions
 	 * ------------------------------------------------------------------ */
 
+	private static function is_structurally_valid_project( $data ) {
+		return is_array( $data )
+			&& is_array( $data['meta'] ?? null )
+			&& ! empty( $data['meta']['title'] )
+			&& is_string( $data['meta']['title'] )
+			&& is_array( $data['subsystems'] ?? null );
+	}
+
 	public static function submit( $post_id, $reviewer_id = null ) {
 		if ( null !== $reviewer_id ) {
 			$assigned = self::set_reviewer( $post_id, (int) $reviewer_id );
@@ -871,7 +950,7 @@ class Unfold_Workflow {
 			$decoded = json_decode( Unfold_Store::get_raw( $post_id ), true );
 			$data    = is_array( $decoded ) ? $decoded : null;
 		}
-		if ( ! is_array( $data ) ) {
+		if ( ! self::is_structurally_valid_project( $data ) ) {
 			return new WP_Error( 'unfold_invalid', __( 'Fix the problems in the form before submitting.', 'unfold' ), array( 'status' => 400 ) );
 		}
 		if ( ! isset( $data['review'] ) || ! is_array( $data['review'] ) ) {
@@ -879,34 +958,35 @@ class Unfold_Workflow {
 		}
 		$data['review']['student_confirmed_at'] = gmdate( 'Y-m-d' );
 		$encoded                                = wp_json_encode( $data, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES );
-		Unfold_Store::save( $post_id, $encoded );
-		if ( null === Unfold_Store::get( $post_id ) ) {
+		$errors                                 = Unfold_Store::save( $post_id, $encoded );
+		if ( $errors && null === Unfold_Store::get( $post_id ) ) {
+			// Allow non-blocking review notes (e.g. long meta.question) while keeping structural keys intact.
 			update_post_meta( $post_id, UNFOLD_META_JSON, wp_slash( wp_json_encode( $data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES ) ) );
 		}
-		// Projects uploaded by an instructor/reviewer skip the pending-review queue and publish directly.
-		if ( self::author_is_reviewer( $post_id ) || current_user_can( Unfold_Accounts::CAP_REVIEW ) ) {
-			return self::review( $post_id, 'approve', '' );
+		// Projects authored by an instructor/reviewer skip the pending-review queue and publish directly.
+		if ( self::author_is_reviewer( $post_id ) || ( self::is_owner( $post_id ) && current_user_can( Unfold_Accounts::CAP_REVIEW ) ) ) {
+			return self::review( $post_id, 'approve', '', true );
 		}
 		self::set_state( $post_id, 'submitted' );
 		return true;
 	}
 
-	public static function review( $post_id, $decision, $note ) {
+	public static function review( $post_id, $decision, $note, $from_submit = false ) {
 		if ( get_current_user_id() && ! self::can_review( $post_id ) ) {
 			return new WP_Error( 'unfold_forbidden', __( 'This project is assigned to another instructor.', 'unfold' ), array( 'status' => 403 ) );
 		}
-		$data = Unfold_Store::get( $post_id );
+		$cur_state = self::state( $post_id );
+		$data      = Unfold_Store::get( $post_id );
 		if ( ! $data ) {
 			$decoded = json_decode( Unfold_Store::get_raw( $post_id ), true );
 			$data    = is_array( $decoded ) ? $decoded : null;
 		}
 		if ( 'approve' === $decision ) {
-			if ( ! is_array( $data ) ) {
-				$data = array(
-					'schema_version' => '0.2',
-					'meta'           => array( 'title' => get_the_title( $post_id ) ),
-					'review'         => array(),
-				);
+			if ( ! ( 'submitted' === $cur_state || ( $from_submit && in_array( $cur_state, array( 'review', 'changes' ), true ) ) ) ) {
+				return new WP_Error( 'unfold_state', __( 'Only submitted projects can be approved.', 'unfold' ), array( 'status' => 409 ) );
+			}
+			if ( ! self::is_structurally_valid_project( $data ) ) {
+				return new WP_Error( 'unfold_invalid', __( 'The project data is incomplete and cannot be published.', 'unfold' ), array( 'status' => 400 ) );
 			}
 			if ( ! isset( $data['review'] ) || ! is_array( $data['review'] ) ) {
 				$data['review'] = array();
@@ -914,23 +994,43 @@ class Unfold_Workflow {
 			$data['review']['instructor_approved'] = true;
 			$data['review']['instructor_notes']    = $note ?: ( $data['review']['instructor_notes'] ?? null );
 			$encoded                               = wp_json_encode( $data, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES );
-			Unfold_Store::save( $post_id, $encoded );
-			if ( null === Unfold_Store::get( $post_id ) ) {
+			$errors                                = Unfold_Store::save( $post_id, $encoded );
+			if ( $errors && null === Unfold_Store::get( $post_id ) ) {
 				update_post_meta( $post_id, UNFOLD_META_JSON, wp_slash( wp_json_encode( $data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES ) ) );
 			}
 			self::log( $post_id, 'review', $note, array( 'decision' => 'approve' ) );
 			self::set_state( $post_id, 'approved', $note );
 		} elseif ( 'changes' === $decision ) {
+			if ( 'submitted' !== $cur_state ) {
+				return new WP_Error( 'unfold_state', __( 'Only submitted projects can be returned for changes.', 'unfold' ), array( 'status' => 409 ) );
+			}
 			if ( '' === trim( $note ) ) {
 				return new WP_Error( 'unfold_note', __( 'Write what needs to change.', 'unfold' ), array( 'status' => 400 ) );
 			}
-			if ( $data ) {
+			if ( is_array( $data ) ) {
+				if ( ! isset( $data['review'] ) || ! is_array( $data['review'] ) ) {
+					$data['review'] = array();
+				}
 				$data['review']['instructor_approved'] = false;
 				Unfold_Store::save( $post_id, wp_json_encode( $data, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES ) );
 			}
 			self::log( $post_id, 'review', $note, array( 'decision' => 'changes' ) );
 			self::set_state( $post_id, 'changes', $note );
 		} elseif ( 'unpublish' === $decision ) {
+			if ( 'approved' !== $cur_state ) {
+				return new WP_Error( 'unfold_state', __( 'Only published projects can be taken offline.', 'unfold' ), array( 'status' => 409 ) );
+			}
+			if ( is_array( $data ) ) {
+				if ( ! isset( $data['review'] ) || ! is_array( $data['review'] ) ) {
+					$data['review'] = array();
+				}
+				$data['review']['instructor_approved'] = false;
+				$encoded                               = wp_json_encode( $data, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES );
+				$errors                                = Unfold_Store::save( $post_id, $encoded );
+				if ( $errors && self::is_structurally_valid_project( $data ) ) {
+					update_post_meta( $post_id, UNFOLD_META_JSON, wp_slash( wp_json_encode( $data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES ) ) );
+				}
+			}
 			self::log( $post_id, 'review', $note, array( 'decision' => 'unpublish' ) );
 			self::set_state( $post_id, 'changes', $note ?: __( 'Unpublished by the instructor.', 'unfold' ) );
 		} else {

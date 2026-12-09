@@ -475,6 +475,7 @@ test( 'Workspace AI selector defaults to Gemini, removes Quick Extract, and show
 	const keyEl = makeEl();
 	const statusEl = makeEl();
 	const clearBtn = makeEl();
+	const keyLink = makeEl();
 	const msgEl = makeEl();
 	const refreshBtn = makeEl();
 	const saveBtn = makeEl();
@@ -484,6 +485,7 @@ test( 'Workspace AI selector defaults to Gemini, removes Quick Extract, and show
 			return {
 				'[data-uf-ai-byok]': byokBox,
 				'[data-uf-gemini-guide]': geminiGuide,
+				'[data-uf-api-key-link]': keyLink,
 				'[data-uf-ai-img-note]': imgNote,
 				'[data-uf-ai-provider]': provEl,
 				'[data-uf-ai-model-select]': modelSel,
@@ -506,30 +508,86 @@ test( 'Workspace AI selector defaults to Gemini, removes Quick Extract, and show
 		ai: {
 			presets: [],
 			user: { mode: 'byok', provider: 'gemini', model: 'gemini-4-hydrogen', has_key: false },
-			defaults: { gemini: 'gemini-4-hydrogen', openai_compat: 'gpt-4o-mini' },
-			models: { gemini: [ 'gemini-4-hydrogen', 'gemini-2.5-flash', 'gemini-2.5-flash-image' ], openai_compat: [ 'gpt-4o-mini' ] },
+			defaults: { gemini: 'gemini-4-hydrogen', openai_compat: 'llama-3.3-70b-versatile' },
+			models: { gemini: [ 'gemini-4-hydrogen', 'gemini-3.1-pro', 'gemini-3.1-flash' ], openai_compat: [ 'llama-3.3-70b-versatile' ] },
 		},
 		api: async () => ( { models: [] } ),
 	} );
 
 	assert.doesNotMatch( host.innerHTML, /Quick Extract/ );
 	assert.doesNotMatch( host.innerHTML, /value="quick"/ );
+	assert.doesNotMatch( host.innerHTML, /gemini-2\.|qwen2\.5/ );
 	assert.match( host.innerHTML, /https:\/\/aistudio\.google\.com\/apikey/ );
+	assert.match( host.innerHTML, /data-uf-free-api="groq"/ );
+	assert.match( host.innerHTML, /data-uf-free-api="openrouter"/ );
+	assert.match( host.innerHTML, /data-uf-free-api="cerebras"/ );
+	assert.match( host.innerHTML, /data-uf-free-api="mistral"/ );
 	assert.match( host.innerHTML, /uf-gemini-steps/ );
 	assert.equal( geminiGuide.hidden, false );
+	assert.equal( keyLink.href, 'https://aistudio.google.com/apikey' );
 	assert.equal( ctrl.payload().provider, 'gemini' );
 	assert.equal( ctrl.payload().model, 'gemini-4-hydrogen' );
 	assert.equal( ctrl.hasCredentials(), false );
 
-	// Switching away from Gemini hides the Gemini setup steps immediately.
+	// Switching to openai_compat hides the Gemini setup steps and switches key link to Groq/OpenRouter.
 	provEl.value = 'openai_compat';
 	provEl.trigger( 'change' );
 	assert.equal( geminiGuide.hidden, true );
+	assert.equal( keyLink.href, 'https://console.groq.com/keys' );
+	urlEl.value = 'https://openrouter.ai/api/v1';
+	urlEl.trigger( 'input' );
+	assert.equal( keyLink.href, 'https://openrouter.ai/keys' );
 
 	// Pasting a Gemini AIza key switches back to Gemini and shows steps again.
 	keyEl.value = 'AIzaSyFakeKeyValue1234567890';
 	keyEl.trigger( 'input' );
 	assert.equal( provEl.value, 'gemini' );
 	assert.equal( geminiGuide.hidden, false );
+	assert.equal( keyLink.href, 'https://aistudio.google.com/apikey' );
 	assert.equal( ctrl.hasCredentials(), true );
+
+	// Saved key on gemini does not satisfy hasCredentials() after switching to openai_compat.
+	const provEl2 = makeEl();
+	const keyEl2 = makeEl();
+	const urlEl2 = makeEl();
+	const urlRow2 = makeEl();
+	const modelSel2 = makeEl();
+	const modelCustom2 = makeEl();
+	const msgEl2 = makeEl();
+	provEl2.value = 'gemini';
+	const host2 = {
+		innerHTML: '',
+		querySelector( sel ) {
+			return {
+				'[data-uf-ai-byok]': makeEl(),
+				'[data-uf-gemini-guide]': makeEl(),
+				'[data-uf-ai-img-note]': makeEl(),
+				'[data-uf-ai-provider]': provEl2,
+				'[data-uf-ai-model-select]': modelSel2,
+				'[data-uf-ai-model-custom]': modelCustom2,
+				'[data-uf-ai-url-row]': urlRow2,
+				'[data-uf-ai-url]': urlEl2,
+				'[data-uf-ai-key]': keyEl2,
+				'[data-uf-ai-status]': makeEl(),
+				'[data-uf-ai-clear]': makeEl(),
+				'[data-uf-ai-msg]': msgEl2,
+				'[data-uf-ai-refresh]': makeEl(),
+				'[data-uf-ai-save]': makeEl(),
+			}[ sel ] || null;
+		},
+		querySelectorAll: () => [],
+	};
+	const ctrl2 = mountAi( host2, {
+		ai: {
+			presets: [],
+			user: { mode: 'byok', provider: 'gemini', model: 'gemini-4-hydrogen', has_key: true, key_hint: '1234' },
+			defaults: { gemini: 'gemini-4-hydrogen', openai_compat: 'llama-3.3-70b-versatile' },
+			models: { gemini: [ 'gemini-4-hydrogen', 'gemini-3.1-pro' ], openai_compat: [ 'llama-3.3-70b-versatile' ] },
+		},
+		api: async () => ( { models: [] } ),
+	} );
+	assert.equal( ctrl2.hasCredentials(), true );
+	provEl2.value = 'openai_compat';
+	provEl2.trigger( 'change' );
+	assert.equal( ctrl2.hasCredentials(), false );
 } );

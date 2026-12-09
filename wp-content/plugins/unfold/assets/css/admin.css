@@ -13,3 +13,16 @@
 .unfold-pill { display: inline-block; border-radius: 999px; padding: 1px 9px; font-size: 12px; background: #f0f0f1; color: #50575e; }
 .unfold-pill--ok { background: #edfaef; color: #007017; }
 .unfold-pill--error { background: #fcf0f1; color: #b32d2e; }
+.unfold-token-code { user-select: all; }
+.unfold-mb-8 { margin-bottom: 8px; }
+.unfold-mb-10 { margin-bottom: 10px; }
+.unfold-mb-0 { margin-bottom: 0; }
+.unfold-mt-0 { margin-top: 0; }
+.unfold-ml-10 { margin-left: 10px; }
+.unfold-ml-12 { margin-left: 12px; }
+.unfold-ml-16 { margin-left: 16px; }
+.unfold-w-220 { width: 220px; }
+.unfold-preset-card { border: 1px solid #dcdcde; border-radius: 6px; padding: 10px 12px; margin-bottom: 10px; max-width: 620px; background: #fff; }
+.unfold-status-table { max-width: 760px; }
+.unfold-txt-ok { color: #067647; }
+.unfold-txt-err { color: #b42318; }

@@ -65,14 +65,49 @@ def so3_log(R):
     th = math.acos(c)
     if th < 1e-9:
         return np.zeros(3)
+    if th > math.pi - 1e-6:
+        diag = np.diag(R)
+        k = int(np.argmax(diag))
+        v = R[:, k].copy()
+        v[k] += 1.0
+        n = np.linalg.norm(v)
+        if n < 1e-9:
+            return np.array([th, 0.0, 0.0])
+        v /= n
+        skew_v = np.array([R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1]])
+        if np.dot(v, skew_v) < 0:
+            v = -v
+        return th * v
     return th / (2 * math.sin(th)) * np.array([R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1]])
 
 
 def quat(R):
-    w = math.sqrt(max(0.0, 1 + R[0, 0] + R[1, 1] + R[2, 2])) / 2
-    x = math.copysign(math.sqrt(max(0.0, 1 + R[0, 0] - R[1, 1] - R[2, 2])) / 2, R[2, 1] - R[1, 2])
-    y = math.copysign(math.sqrt(max(0.0, 1 - R[0, 0] + R[1, 1] - R[2, 2])) / 2, R[0, 2] - R[2, 0])
-    z = math.copysign(math.sqrt(max(0.0, 1 - R[0, 0] - R[1, 1] + R[2, 2])) / 2, R[1, 0] - R[0, 1])
+    # Shepperd's method avoids sign ambiguity and cancellation near 180-deg rotations.
+    t = float(np.trace(R))
+    if t > 0.0:
+        s = math.sqrt(t + 1.0) * 2.0
+        w = 0.25 * s
+        x = (R[2, 1] - R[1, 2]) / s
+        y = (R[0, 2] - R[2, 0]) / s
+        z = (R[1, 0] - R[0, 1]) / s
+    elif R[0, 0] > R[1, 1] and R[0, 0] > R[2, 2]:
+        s = math.sqrt(max(1e-12, 1.0 + R[0, 0] - R[1, 1] - R[2, 2])) * 2.0
+        w = (R[2, 1] - R[1, 2]) / s
+        x = 0.25 * s
+        y = (R[0, 1] + R[1, 0]) / s
+        z = (R[0, 2] + R[2, 0]) / s
+    elif R[1, 1] > R[2, 2]:
+        s = math.sqrt(max(1e-12, 1.0 + R[1, 1] - R[0, 0] - R[2, 2])) * 2.0
+        w = (R[0, 2] - R[2, 0]) / s
+        x = (R[0, 1] + R[1, 0]) / s
+        y = 0.25 * s
+        z = (R[1, 2] + R[2, 1]) / s
+    else:
+        s = math.sqrt(max(1e-12, 1.0 + R[2, 2] - R[0, 0] - R[1, 1])) * 2.0
+        w = (R[1, 0] - R[0, 1]) / s
+        x = (R[0, 2] + R[2, 0]) / s
+        y = (R[1, 2] + R[2, 1]) / s
+        z = 0.25 * s
     return w, x, y, z
 
 
@@ -83,10 +118,13 @@ def voxel(p, size, extra=None):
 
 
 def normals(tree, pts, k=10):
-    _, nb = tree.query(pts, k=k)
-    q = pts[nb]                              # (n, k, 3)
+    if len(pts) < 3:
+        return np.zeros((len(pts), 3), np.float64), np.zeros(len(pts), bool)
+    k_use = min(k, len(pts))
+    _, nb = tree.query(pts, k=k_use)
+    q = pts[nb]                              # (n, k_use, 3)
     q = q - q.mean(1, keepdims=True)
-    cov = np.einsum("nki,nkj->nij", q, q) / k
+    cov = np.einsum("nki,nkj->nij", q, q) / k_use
     w, v = np.linalg.eigh(cov)
     n = v[:, :, 0]                           # smallest eigenvalue
     planar = w[:, 0] < 0.25 * w[:, 1]        # reject non-planar neighbourhoods
@@ -117,7 +155,12 @@ def icp(src, tree, mp, mn, T0, iters=20, prior_w=PRIOR_W, maxds=(1.0, 0.5, 0.3))
         if prior_w:
             H[3:, 3:] += prior_w * np.eye(3)
             b[3:] += -prior_w * (T[:3, 3] - T0[:3, 3])
-        dx = np.linalg.solve(H + 1e-6 * np.eye(6), b)
+        try:
+            dx = np.linalg.solve(H + 1e-6 * np.eye(6), b)
+        except np.linalg.LinAlgError:
+            break
+        if not np.isfinite(dx).all():
+            break
         dT = np.eye(4)
         dT[:3, :3] = so3_exp(dx[:3])
         dT[:3, 3] = dx[3:]
@@ -136,89 +179,101 @@ def build_map(session_folder: str, out_folder: str, start: float = 0.0, duration
     t_run = time.time()
     os.makedirs(a.out_folder, exist_ok=True)
 
-    bag = Bag(os.path.join(a.session_folder, "bag", "bag_0.db3"))
-    s0, s1 = bag.span_ns()
+    with Bag(os.path.join(a.session_folder, "bag", "bag_0.db3")) as bag:
+        s0, s1 = bag.span_ns()
 
-    # IMU: gravity level + gyro for de-skew and rotation prior
-    imu = [decode_imu(b) for b in bag.iter(TOPIC_IMU)]
-    it = np.array([s.t for s in imu])
-    gyro = np.array([s.gyro for s in imu])
-    acc = np.array([s.accel for s in imu])
-    R_level, tilt, roll = level_rotation(acc)
-    t0 = it[0]
+        # IMU: gravity level + gyro for de-skew and rotation prior
+        imu = [decode_imu(b) for b in bag.iter(TOPIC_IMU)]
+        if not imu:
+            raise RuntimeError("No IMU messages in bag")
+        it = np.array([s.t for s in imu])
+        order = np.argsort(it)
+        it = it[order]
+        gyro = np.array([imu[i].gyro for i in order])
+        acc = np.array([imu[i].accel for i in order])
+        R_level, tilt, roll = level_rotation(acc)
+        t0 = float(it[0])
 
-    q0 = s0 + int(a.start * 1e9)
-    q1 = s1 if a.duration <= 0 else q0 + int(a.duration * 1e9)
+        q0 = s0 + int(a.start * 1e9)
+        q1 = s1 if a.duration <= 0 else q0 + int(a.duration * 1e9)
 
-    poses, stamps, scans = [], [], []
-    keyframes = []
-    tree = mp = mn = None
-    T = np.eye(4)
-    v_prev = np.zeros(3)
-    last_key = None
-    rms_all, used_all = [], []
-    n_scans = 0
-    for blob in bag.iter(TOPIC_LIDAR, q0, q1):
-        stamp, timebase, pts = decode_lidar(blob)
-        if len(pts) == 0:
-            continue
-        xyz = np.stack([pts["x"], pts["y"], pts["z"]], 1).astype(np.float64)
-        rng = np.linalg.norm(xyz, axis=1)
-        keep = (rng > RANGE_MIN) & (rng < RANGE_MAX)
-        xyz, refl, dt = xyz[keep], pts["reflectivity"][keep], pts["offset_time"][keep] * 1e-9
-        # de-skew: rotate every point back to the scan start with the gyro over the sweep
-        j = np.clip(np.searchsorted(it, stamp), 0, len(it) - 1)
-        jj = slice(j, min(len(it), j + 22))
-        w = gyro[jj].mean(0)
-        xyz = xyz + np.cross(w[None, :] * dt[:, None], xyz)
-        lv = xyz @ R_level.T  # level frame, sensor at origin
+        poses, stamps, scans = [], [], []
+        keyframes = []
+        tree = mp = mn = None
+        T = np.eye(4)
+        v_prev = np.zeros(3)
+        last_key = None
+        rms_all, used_all = [], []
+        n_scans = 0
+        for blob in bag.iter(TOPIC_LIDAR, q0, q1):
+            stamp, timebase, pts = decode_lidar(blob)
+            if len(pts) == 0:
+                continue
+            xyz = np.stack([pts["x"], pts["y"], pts["z"]], 1).astype(np.float64)
+            rng = np.linalg.norm(xyz, axis=1)
+            keep = (rng > RANGE_MIN) & (rng < RANGE_MAX)
+            xyz, refl = xyz[keep], pts["reflectivity"][keep]
+            if not len(xyz):
+                continue
+            dt = np.clip(pts["offset_time"][keep] * 1e-9, 0.0, 0.2)
+            # de-skew: rotate every point back to the scan start with the gyro over the sweep
+            j = np.clip(np.searchsorted(it, stamp), 0, len(it) - 1)
+            jj = slice(j, min(len(it), j + 22))
+            w = gyro[jj].mean(0)
+            xyz = xyz + np.cross(w[None, :] * dt[:, None], xyz)
+            lv = xyz @ R_level.T  # level frame, sensor at origin
 
-        # motion model guess
-        if poses:
-            dt_scan = stamp - stamps[-1]
-            w_lvl = R_level @ w
-            R_guess = poses[-1][:3, :3] @ so3_exp(w_lvl * dt_scan)
-            T0 = np.eye(4)
-            T0[:3, :3] = R_guess
-            T0[:3, 3] = poses[-1][:3, 3] + v_prev * dt_scan
-        else:
-            T0 = np.eye(4)
+            # motion model guess
+            if poses:
+                dt_scan = stamp - stamps[-1]
+                w_lvl = R_level @ w
+                R_guess = poses[-1][:3, :3] @ so3_exp(w_lvl * dt_scan)
+                T0 = np.eye(4)
+                T0[:3, :3] = R_guess
+                T0[:3, 3] = poses[-1][:3, 3] + v_prev * dt_scan
+            else:
+                T0 = np.eye(4)
 
-        src = voxel(lv, SCAN_VOXEL)
-        if tree is None:
-            T = T0
-        else:
-            T, used, rms = icp(src, tree, mp, mn, T0)
-            rms_all.append(rms)
-            used_all.append(used)
-        if poses:
-            v_prev = 0.5 * v_prev + 0.5 * (T[:3, 3] - poses[-1][:3, 3]) / max(1e-3, stamp - stamps[-1])
-        poses.append(T)
-        stamps.append(stamp)
-        scans.append((voxel(lv, MAP_VOXEL * 0.75, refl.astype(np.float32))))
-        n_scans += 1
+            src = voxel(lv, SCAN_VOXEL)
+            if tree is None:
+                T = T0
+            else:
+                T, used, rms = icp(src, tree, mp, mn, T0)
+                rms_all.append(rms)
+                used_all.append(used)
+            if poses:
+                v_prev = 0.5 * v_prev + 0.5 * (T[:3, 3] - poses[-1][:3, 3]) / max(1e-3, stamp - stamps[-1])
+            poses.append(T)
+            stamps.append(stamp)
+            scans.append((voxel(lv, MAP_VOXEL * 0.75, refl.astype(np.float32))))
+            n_scans += 1
 
-        # keyframes -> local map
-        need = last_key is None
-        if not need:
-            dtr = np.linalg.norm(T[:3, 3] - last_key[:3, 3])
-            drot = np.linalg.norm(so3_log(last_key[:3, :3].T @ T[:3, :3]))
-            need = dtr > KEY_TRANS or drot > KEY_ROT
-        if need:
-            keyframes.append(voxel(lv, LOCAL_VOXEL) @ T[:3, :3].T + T[:3, 3])
-            keyframes = keyframes[-LOCAL_KEYFRAMES:]
-            mp_all = voxel(np.vstack(keyframes), LOCAL_VOXEL)
-            t_ = cKDTree(mp_all)
-            nrm, planar = normals(t_, mp_all)
-            mp, mn = mp_all[planar], nrm[planar]
-            tree = cKDTree(mp)
-            last_key = T.copy()
-        if n_scans % 50 == 0:
-            say(min(1.0, (stamp * 1e9 - q0) / max(1, q1 - q0)), "mapping")
-        if n_scans % 200 == 0:
-            p = T[:3, 3]
-            print(f"  {n_scans} scans  t={stamp - t0:6.1f}s  pos=({p[0]:6.2f},{p[1]:6.2f},{p[2]:5.2f})  "
-                  f"rms={np.nanmean(rms_all[-200:]) * 100:4.1f}cm", flush=True)
+            # keyframes -> local map
+            need = last_key is None
+            if not need:
+                dtr = np.linalg.norm(T[:3, 3] - last_key[:3, 3])
+                drot = np.linalg.norm(so3_log(last_key[:3, :3].T @ T[:3, :3]))
+                need = dtr > KEY_TRANS or drot > KEY_ROT
+            if need:
+                keyframes.append(voxel(lv, LOCAL_VOXEL) @ T[:3, :3].T + T[:3, 3])
+                keyframes = keyframes[-LOCAL_KEYFRAMES:]
+                mp_all = voxel(np.vstack(keyframes), LOCAL_VOXEL)
+                if len(mp_all) >= 3:
+                    t_ = cKDTree(mp_all)
+                    nrm, planar = normals(t_, mp_all)
+                    if planar.any():
+                        mp, mn = mp_all[planar], nrm[planar]
+                        tree = cKDTree(mp)
+                last_key = T.copy()
+            if n_scans % 50 == 0:
+                say(min(1.0, (stamp * 1e9 - q0) / max(1, q1 - q0)), "mapping")
+            if n_scans % 200 == 0:
+                p = T[:3, 3]
+                print(f"  {n_scans} scans  t={stamp - t0:6.1f}s  pos=({p[0]:6.2f},{p[1]:6.2f},{p[2]:5.2f})  "
+                      f"rms={np.nanmean(rms_all[-200:]) * 100:4.1f}cm", flush=True)
+
+    if not poses:
+        raise RuntimeError("No LiDAR scans in selected window")
 
     # ---------- global map ----------
     P, Rf = [], []
@@ -234,6 +289,8 @@ def build_map(session_folder: str, out_folder: str, start: float = 0.0, duration
     keep = cnt >= 2
     cen, rf, cnt = cen[keep], rf[keep], cnt[keep]
     n = len(cen)
+    if n == 0:
+        raise RuntimeError("No map points remained after filtering")
     c = np.clip(np.round(cen * 100), -32768, 32767).astype("<i2")
     with open(os.path.join(a.out_folder, "map.bin"), "wb") as f:
         f.write(c[:, 0].tobytes()); f.write(c[:, 1].tobytes()); f.write(c[:, 2].tobytes())
@@ -246,7 +303,8 @@ def build_map(session_folder: str, out_folder: str, start: float = 0.0, duration
         for key, v in zip(("t", "x", "y", "z", "yaw", "qw", "qx", "qy", "qz"),
                           (s - t0, *T[:3, 3], math.atan2(T[1, 0], T[0, 0]), qw, qx, qy, qz)):
             path[key].append(round(float(v), 4))
-    json.dump(path, open(os.path.join(a.out_folder, "path.json"), "w"), separators=(",", ":"))
+    with open(os.path.join(a.out_folder, "path.json"), "w", encoding="utf-8") as fh:
+        json.dump(path, fh, separators=(",", ":"))
 
     xyz = np.array([[path["x"][i], path["y"][i], path["z"][i]] for i in range(len(stamps))])
 
@@ -276,15 +334,20 @@ def build_map(session_folder: str, out_folder: str, start: float = 0.0, duration
         buf += w[:, 0].tobytes() + w[:, 1].tobytes() + w[:, 2].tobytes()
         if (k + 1) % SCAN_CHUNK == 0 or k == len(keep_idx) - 1:
             name = f"scans-{chunk:03d}.bin"
-            open(os.path.join(a.out_folder, name), "wb").write(buf)
+            with open(os.path.join(a.out_folder, name), "wb") as fh:
+                fh.write(buf)
             sc["chunks"].append(name); buf, chunk = bytearray(), chunk + 1
-    json.dump(sc, open(os.path.join(a.out_folder, "scans.json"), "w"), separators=(",", ":"))
+    with open(os.path.join(a.out_folder, "scans.json"), "w", encoding="utf-8") as fh:
+        json.dump(sc, fh, separators=(",", ":"))
     length = float(np.linalg.norm(np.diff(xyz, axis=0), axis=1).sum()) if len(xyz) > 1 else 0.0
     yaw_icp = np.unwrap(np.array(path["yaw"]))
     # gyro-integrated heading for comparison
     sel = (it >= stamps[0]) & (it <= stamps[-1])
-    yaw_rate = (gyro[sel] @ R_level.T)[:, 2]
-    yaw_gyro = float(np.sum(yaw_rate[:-1] * np.diff(it[sel])))
+    if sel.sum() >= 2:
+        yaw_rate = (gyro[sel] @ R_level.T)[:, 2]
+        yaw_gyro = float(np.sum(yaw_rate[:-1] * np.diff(it[sel])))
+    else:
+        yaw_gyro = 0.0
     summary = {
         "format_version": "0.1",
         "session": os.path.basename(os.path.normpath(a.session_folder)),
@@ -303,7 +366,8 @@ def build_map(session_folder: str, out_folder: str, start: float = 0.0, duration
         "icp_rms_cm": {"median": round(float(np.nanmedian(rms_all)) * 100, 2), "p95": round(float(np.nanpercentile(rms_all, 95)) * 100, 2)} if rms_all else None,
         "run_s": round(time.time() - t_run, 1),
     }
-    json.dump(summary, open(os.path.join(a.out_folder, "map.json"), "w"), indent=1)
+    with open(os.path.join(a.out_folder, "map.json"), "w", encoding="utf-8") as fh:
+        json.dump(summary, fh, indent=1)
 
     # ---------- previews ----------
     def preview(ax_u, ax_v, name, flip_v=True, px=0.05):
@@ -334,8 +398,9 @@ def build_map(session_folder: str, out_folder: str, start: float = 0.0, duration
 
     sel_mid = (cen[:, 2] > floor_z + 0.15) & (cen[:, 2] < floor_z + 1.6)
     cen_all = cen
-    cen = cen_all[sel_mid]
-    preview(0, 1, "preview_top.png")
+    if sel_mid.any():
+        cen = cen_all[sel_mid]
+        preview(0, 1, "preview_top.png")
     cen = cen_all
     preview(0, 2, "preview_side.png")
 
@@ -346,36 +411,39 @@ def export_frames(session_folder: str, out_folder: str, t0: float, progress=None
     """Front camera at 5 fps, FRAME_W px wide, JPEGs bundled per FRAME_CHUNK, timed on the map clock."""
     say = progress or (lambda f, s: None)
     off = img_time_offset(read_notes(session_folder))
-    bag = Bag(os.path.join(session_folder, "bag", "bag_0.db3"))
-    total = max(1, bag.count(TOPIC_IMAGE))
     fr = {"fps": 5, "width": FRAME_W, "height": None, "img_time_offset_s": off, "chunks": [], "t": [], "c": [], "o": [], "s": []}
     buf, chunk, kept = bytearray(), 0, 0
-    for k, blob in enumerate(bag.iter(TOPIC_IMAGE)):
-        if k % 3:
-            continue
-        stamp, _fmt, data = decode_image(blob)
-        im = Image.open(io.BytesIO(data))
-        im.draft("RGB", (FRAME_W * 2, FRAME_W * 2))
-        im = im.convert("RGB")
-        h = round(im.height * FRAME_W / im.width)
-        im = im.resize((FRAME_W, h), Image.LANCZOS)
-        fr["height"] = h
-        b = io.BytesIO()
-        im.save(b, "JPEG", quality=70, optimize=True)
-        jpg = b.getvalue()
-        fr["t"].append(round(stamp + off - t0, 3)); fr["c"].append(chunk); fr["o"].append(len(buf)); fr["s"].append(len(jpg))
-        buf += jpg
-        kept += 1
-        if kept % FRAME_CHUNK == 0:
-            name = f"frames-{chunk:03d}.bin"
-            open(os.path.join(out_folder, name), "wb").write(buf)
-            fr["chunks"].append(name); buf, chunk = bytearray(), chunk + 1
-            say(k / total, "frames")
+    with Bag(os.path.join(session_folder, "bag", "bag_0.db3")) as bag:
+        total = max(1, bag.count(TOPIC_IMAGE))
+        for k, blob in enumerate(bag.iter(TOPIC_IMAGE)):
+            if k % 3:
+                continue
+            stamp, _fmt, data = decode_image(blob)
+            im = Image.open(io.BytesIO(data))
+            im.draft("RGB", (FRAME_W * 2, FRAME_W * 2))
+            im = im.convert("RGB")
+            h = round(im.height * FRAME_W / im.width)
+            im = im.resize((FRAME_W, h), Image.LANCZOS)
+            fr["height"] = h
+            b = io.BytesIO()
+            im.save(b, "JPEG", quality=70, optimize=True)
+            jpg = b.getvalue()
+            fr["t"].append(round(stamp + off - t0, 3)); fr["c"].append(chunk); fr["o"].append(len(buf)); fr["s"].append(len(jpg))
+            buf += jpg
+            kept += 1
+            if kept % FRAME_CHUNK == 0:
+                name = f"frames-{chunk:03d}.bin"
+                with open(os.path.join(out_folder, name), "wb") as fh:
+                    fh.write(buf)
+                fr["chunks"].append(name); buf, chunk = bytearray(), chunk + 1
+                say(k / total, "frames")
     if buf:
         name = f"frames-{chunk:03d}.bin"
-        open(os.path.join(out_folder, name), "wb").write(buf)
+        with open(os.path.join(out_folder, name), "wb") as fh:
+            fh.write(buf)
         fr["chunks"].append(name)
-    json.dump(fr, open(os.path.join(out_folder, "frames.json"), "w"), separators=(",", ":"))
+    with open(os.path.join(out_folder, "frames.json"), "w", encoding="utf-8") as fh:
+        json.dump(fr, fh, separators=(",", ":"))
     return {"frames": kept}
 
 

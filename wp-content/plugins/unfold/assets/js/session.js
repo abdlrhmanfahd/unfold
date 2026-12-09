@@ -21,11 +21,17 @@
 		const g = c.getContext( '2d' ); g.setTransform( dpr, 0, 0, dpr, 0, 0 ); return { g, w, h };
 	}
 	class Cache {                           // small LRU of promises keyed by index
-		constructor( max, load ) { this.max = max; this.load = load; this.map = new Map(); }
+		constructor( max, load, onEvict ) { this.max = max; this.load = load; this.onEvict = onEvict; this.map = new Map(); }
 		get( k ) {
 			if ( this.map.has( k ) ) { const v = this.map.get( k ); this.map.delete( k ); this.map.set( k, v ); return v; }
-			const v = this.load( k ); this.map.set( k, v );
-			while ( this.map.size > this.max ) this.map.delete( this.map.keys().next().value );
+			const v = this.load( k ).catch( err => { this.map.delete( k ); throw err; } );
+			this.map.set( k, v );
+			while ( this.map.size > this.max ) {
+				const oldKey = this.map.keys().next().value;
+				const oldVal = this.map.get( oldKey );
+				this.map.delete( oldKey );
+				if ( this.onEvict && oldVal ) oldVal.then( item => this.onEvict( item ) ).catch( () => {} );
+			}
 			return v;
 		}
 		peek( k ) { return this.map.get( k ); }
@@ -50,7 +56,8 @@
 		const json = r => { if ( ! r.ok ) throw new Error( 'HTTP ' + r.status ); return r.json(); };
 		Promise.all( [ fetch( base + 'manifest.json' ).then( json ), fetch( base + 'imu.json' ).then( json ) ] ).then( ( [ M, IMU ] ) => {
 			status.textContent = '';
-			const frames = M.frames.items, scans = M.lidar.items;
+			const frames = ( M.frames && M.frames.items ) || [], scans = ( M.lidar && M.lidar.items ) || [];
+			if ( ! frames.length || ! scans.length || ! IMU.t || ! IMU.t.length ) throw new Error( 'empty session' );
 			const duration = Math.max( frames[ frames.length - 1 ].t, IMU.t[ IMU.t.length - 1 ] );
 			const R = M.level_frame.R_sensor_to_level;
 			slider.max = duration.toFixed( 2 );
@@ -59,9 +66,10 @@
 			/* ---------- data loaders ---------- */
 			const images = new Cache( KEEP, i => new Promise( ( ok, fail ) => {
 				const im = new Image(); im.decoding = 'async'; im.onload = () => ok( im ); im.onerror = fail; im.src = base + frames[ i ].file;
-			} ) );
+			} ), im => { im.src = ''; } );
 			const clouds = new Cache( KEEP, k => fetch( base + scans[ k ].file ).then( r => { if ( ! r.ok ) throw new Error( 'HTTP ' + r.status ); return r.arrayBuffer(); } ).then( buf => {
 				const n = Math.floor( buf.byteLength / 7 );
+				if ( n <= 0 || buf.byteLength < 7 * n ) return { n: 0, pos: new Float32Array( 0 ), hz: new Float32Array( 0 ), rf: new Float32Array( 0 ) };
 				const X = new Int16Array( buf, 0, n ), Y = new Int16Array( buf, 2 * n, n ), Z = new Int16Array( buf, 4 * n, n ), RF = new Uint8Array( buf, 6 * n, n );
 				const pos = new Float32Array( n * 3 ), hz = new Float32Array( n ), rf = new Float32Array( n );
 				for ( let i = 0; i < n; i++ ) {
@@ -75,7 +83,10 @@
 				return { n, pos, hz, rf };
 			} ) );
 			function prefetch( fi ) {
-				for ( let i = fi; i < Math.min( frames.length, fi + PREFETCH ); i++ ) { images.get( i ); clouds.get( frames[ i ].scan ); }
+				for ( let i = fi; i < Math.min( frames.length, fi + PREFETCH ); i++ ) {
+					images.get( i ).catch( () => {} );
+					clouds.get( frames[ i ].scan ).catch( () => {} );
+				}
 			}
 
 			/* ---------- camera ---------- */

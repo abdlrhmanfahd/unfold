@@ -27,11 +27,21 @@ class Unfold_Admin {
 	}
 
 	public static function assets() {
-		if ( ! self::is_project_screen() && ! ( get_current_screen() && 'edit-' . Unfold_Post_Type::TYPE === get_current_screen()->id ) ) {
+		$screen = function_exists( 'get_current_screen' ) ? get_current_screen() : null;
+		if ( ! $screen ) {
 			return;
 		}
-		wp_enqueue_style( 'unfold-admin', UNFOLD_URL . 'assets/css/admin.css', array(), UNFOLD_VERSION . '.' . filemtime( UNFOLD_DIR . 'assets/css/admin.css' ) );
-		wp_enqueue_script( 'unfold-admin', UNFOLD_URL . 'assets/js/admin.js', array(), UNFOLD_VERSION . '.' . filemtime( UNFOLD_DIR . 'assets/js/admin.js' ), array( 'in_footer' => true ) );
+		$css_ver = is_file( UNFOLD_DIR . 'assets/css/admin.css' ) ? UNFOLD_VERSION . '.' . filemtime( UNFOLD_DIR . 'assets/css/admin.css' ) : UNFOLD_VERSION;
+		if ( Unfold_Post_Type::TYPE . '_page_unfold-settings' === $screen->id ) {
+			wp_enqueue_style( 'unfold-admin', UNFOLD_URL . 'assets/css/admin.css', array(), $css_ver );
+			return;
+		}
+		if ( ! self::is_project_screen() && 'edit-' . Unfold_Post_Type::TYPE !== $screen->id ) {
+			return;
+		}
+		$js_ver = is_file( UNFOLD_DIR . 'assets/js/admin.js' ) ? UNFOLD_VERSION . '.' . filemtime( UNFOLD_DIR . 'assets/js/admin.js' ) : UNFOLD_VERSION;
+		wp_enqueue_style( 'unfold-admin', UNFOLD_URL . 'assets/css/admin.css', array(), $css_ver );
+		wp_enqueue_script( 'unfold-admin', UNFOLD_URL . 'assets/js/admin.js', array(), $js_ver, array( 'in_footer' => true ) );
 	}
 
 	public static function form_enctype( $post ) {
@@ -101,6 +111,10 @@ class Unfold_Admin {
 
 		$raw = null;
 		// An uploaded file wins over the textarea.
+		if ( isset( $_FILES['unfold_json_file']['error'] ) && UPLOAD_ERR_NO_FILE !== (int) $_FILES['unfold_json_file']['error'] && UPLOAD_ERR_OK !== (int) $_FILES['unfold_json_file']['error'] ) {
+			update_post_meta( $post_id, UNFOLD_META_ERRORS, array( 'upload: file upload failed (error code ' . (int) $_FILES['unfold_json_file']['error'] . ').' ) );
+			return;
+		}
 		if ( ! empty( $_FILES['unfold_json_file']['tmp_name'] ) && UPLOAD_ERR_OK === $_FILES['unfold_json_file']['error'] ) {
 			$file = $_FILES['unfold_json_file']; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput
 			$name = sanitize_file_name( $file['name'] );
@@ -138,7 +152,13 @@ class Unfold_Admin {
 
 	/** Use the JSON title when the editor left the title empty. */
 	public static function default_title( $data, $postarr ) {
-		if ( Unfold_Post_Type::TYPE !== $data['post_type'] || '' !== trim( $data['post_title'] ) || empty( $_POST['unfold_json'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification
+		if ( Unfold_Post_Type::TYPE !== $data['post_type'] || '' !== trim( $data['post_title'] ) ) {
+			return $data;
+		}
+		if ( ! isset( $_POST['_unfold_nonce'] ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST['_unfold_nonce'] ) ), self::NONCE ) ) {
+			return $data;
+		}
+		if ( empty( $_POST['unfold_json'] ) || ! is_string( $_POST['unfold_json'] ) || strlen( $_POST['unfold_json'] ) > Unfold_Validator::MAX_BYTES ) { // phpcs:ignore WordPress.Security.ValidatedSanitizedInput
 			return $data;
 		}
 		$decoded = json_decode( wp_unslash( $_POST['unfold_json'] ), true ); // phpcs:ignore

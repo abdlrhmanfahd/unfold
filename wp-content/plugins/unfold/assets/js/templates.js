@@ -15,9 +15,16 @@
 	const cols = s => Object.values( s.cols || {} );
 	const setOf = s => Object.fromEntries( ( s.set || [] ).map( x => [ x.name, x.value ] ) );
 	function canvas( c, h ) {
-		const dpr = window.devicePixelRatio || 1, w = c.clientWidth;
-		c.style.height = h + 'px'; c.width = Math.round( w * dpr ); c.height = Math.round( h * dpr );
-		const g = c.getContext( '2d' ); g.setTransform( dpr, 0, 0, dpr, 0, 0 ); return { g, w, h };
+		const dpr = window.devicePixelRatio || 1, w = c.clientWidth || 0;
+		c.style.height = h + 'px';
+		const pw = Math.max( 1, Math.round( w * dpr ) ), ph = Math.max( 1, Math.round( h * dpr ) );
+		if ( c.width !== pw || c.height !== ph ) {
+			c.width = pw;
+			c.height = ph;
+		}
+		const g = c.getContext( '2d' );
+		g.setTransform( dpr, 0, 0, dpr, 0, 0 );
+		return { g, w, h };
 	}
 	function interp( T, V, t ) {
 		if ( ! T.length ) return 0;
@@ -158,7 +165,9 @@
 				else $( 'pv1' ).textContent = resid > 0 ? 'Leans left to fight the bent wheels.' : 'Too much fix: now it leans right.';
 			}
 			function drawMap() {
-				const c = $( 'pmap' ), w = c.clientWidth, h = Math.max( 220, Math.min( 380, Math.round( w * .52 ) ) );
+				const c = $( 'pmap' ), w = c.clientWidth;
+				if ( w < 20 ) return;
+				const h = Math.max( 220, Math.min( 380, Math.round( w * .52 ) ) );
 				const { g } = canvas( c, h ), pad = 18, spanX = Math.max( 1e-6, bb[ 2 ] - bb[ 0 ] ), spanY = Math.max( 1e-6, bb[ 3 ] - bb[ 1 ] );
 				const sc = Math.min( ( w - 2 * pad ) / spanX, ( h - 2 * pad ) / spanY );
 				const ox = ( w - sc * spanX ) / 2, oy = ( h - sc * spanY ) / 2, X = x => ox + ( x - bb[ 0 ] ) * sc, Y = y => h - ( oy + ( y - bb[ 1 ] ) * sc );
@@ -168,7 +177,7 @@
 				g.strokeStyle = '#D3DAE1'; g.lineWidth = road + 2; line(); g.stroke();
 				g.strokeStyle = '#EDF1F4'; g.lineWidth = road; line(); g.stroke();
 				g.strokeStyle = '#9AA7B4'; g.lineWidth = 1; g.setLineDash( [ 4, 5 ] ); line(); g.stroke(); g.setLineDash( [] );
-				if ( ! sim ) return;
+				if ( ! sim || ! sim.t.length ) return;
 				const up = Math.min( sim.t.length - 1, Math.round( tp / .05 ) ), pt = j => [ sim.px[ j ] + sim.nx[ j ] * sim.e[ j ] * EXAG, sim.py[ j ] + sim.ny[ j ] * sim.e[ j ] * EXAG ];
 				g.strokeStyle = 'rgba(11,138,122,.22)'; g.lineWidth = 2; g.beginPath(); for ( let j = 0; j < sim.t.length; j++ ) { const q = pt( j ); j ? g.lineTo( X( q[ 0 ] ), Y( q[ 1 ] ) ) : g.moveTo( X( q[ 0 ] ), Y( q[ 1 ] ) ); } g.stroke();
 				g.strokeStyle = sim.failed && tp >= sim.failT ? '#B42318' : '#0B8A7A'; g.lineWidth = 3; g.beginPath(); for ( let j = 0; j <= up; j++ ) { const q = pt( j ); j ? g.lineTo( X( q[ 0 ] ), Y( q[ 1 ] ) ) : g.moveTo( X( q[ 0 ] ), Y( q[ 1 ] ) ); } g.stroke();
@@ -176,14 +185,17 @@
 				g.fillStyle = '#0F1720'; g.beginPath(); g.roundRect ? g.roundRect( -8, -5, 17, 10, 3 ) : g.rect( -8, -5, 17, 10 ); g.fill(); g.fillStyle = '#12B39C'; g.fillRect( 5, -4, 3, 8 ); g.restore();
 			}
 			function drawChart() {
-				const c = $( 'pchart' ), w = c.clientWidth, h = Math.max( 190, Math.min( 250, Math.round( w * .3 ) ) );
-				const { g } = canvas( c, h ), L = 50, Rr = 10, T = 12, B = 24, W = w - L - Rr, H = h - T - B;
+				const c = $( 'pchart' ), w = c.clientWidth;
+				if ( w < 80 ) return;
+				const h = Math.max( 190, Math.min( 250, Math.round( w * .3 ) ) );
+				const { g } = canvas( c, h ), L = 50, Rr = 10, T = 12, B = 24, W = Math.max( 1, w - L - Rr ), H = Math.max( 1, h - T - B );
 				const ser = [];
 				root.querySelectorAll( '[data-run]' ).forEach( cb => { if ( cb.checked ) { const r = runs[ +cb.dataset.run ]; ser.push( { t: r.t, e: r.e, c: r.color, d: [ 5, 4 ], w: 1.4 } ); } } );
 				if ( sim ) ser.push( { t: sim.t, e: sim.e, c: '#0B8A7A', d: [], w: 2.6 } );
 				let lo = -.06, hi = .06; ser.forEach( s => s.e.forEach( v => { if ( v !== null ) { lo = Math.min( lo, v ); hi = Math.max( hi, v ); } } ) );
 				lo = Math.max( lo, -C.corridor * 1.05 ); hi = Math.min( hi, C.corridor * 1.05 );
-				const X = x => L + x / C.duration * W, Y = v => T + ( hi - v ) / ( hi - lo ) * H;
+				const span = Math.max( 1e-6, hi - lo ), dur = Math.max( .1, C.duration );
+				const X = x => L + x / dur * W, Y = v => T + ( hi - v ) / span * H;
 				g.clearRect( 0, 0, w, h ); g.font = '11px Onest, sans-serif'; g.fillStyle = '#566270';
 				const step = ( hi - lo ) > .18 ? .05 : .02;
 				for ( let v = Math.ceil( lo / step ) * step; v <= hi + 1e-9; v += step ) { const yy = Math.round( Y( v ) ) + .5; g.strokeStyle = Math.abs( v ) < 1e-9 ? '#9AA7B4' : '#E6EBEF'; g.lineWidth = 1; g.beginPath(); g.moveTo( L, yy ); g.lineTo( L + W, yy ); g.stroke(); g.textAlign = 'right'; g.textBaseline = 'middle'; g.fillText( Math.round( v * 1000 ) + ' mm', L - 6, yy ); }
@@ -221,9 +233,12 @@
 		label: 'Speed control',
 		defaults: { v_ref: .6, kp: .1, ki: 1, umax: .3 },
 		model( ctx ) {
-			if ( ctx && typeof ctx === 'object' && speedCache.has( ctx ) ) return speedCache.get( ctx );
 			const P = Object.assign( {}, this.defaults, ctx.inputs ), VREF = P.v_ref, TEND = 12, DT = .01;
-			const runs = ctx.streams.filter( s => s.role === 'run' && ! s.error ).map( s => {
+			const key = JSON.stringify( [ P.v_ref, P.kp, P.ki, P.umax ] );
+			const cacheObj = ctx && Array.isArray( ctx.streams ) ? ctx.streams : null;
+			let bucket = cacheObj ? speedCache.get( cacheObj ) : null;
+			if ( bucket && bucket.has( key ) ) return bucket.get( key );
+			const runs = ( ctx.streams || [] ).filter( s => s.role === 'run' && ! s.error ).map( s => {
 				const pair = cols( s );
 				if ( pair.length < 2 ) return { label: s.label || 'Recorded', pts: [] };
 				const [ T, V ] = pair;
@@ -231,12 +246,13 @@
 			} );
 			const meas = runs.length ? runs[ 0 ].pts : [];
 			function run( kp, ki, umax, aw, hill, K, tau ) {
-				let v = 0, I = 0; const out = []; let peak = 0, settle = null, post = 0, hillSat = false; const dh = -.4 * VREF / K;
+				let v = 0, I = 0; const out = []; let peak = 0, settle = null, post = 0, hillSat = false;
+				const dh = -.4 * VREF / ( K || 1 ), tauSafe = Math.max( 1e-4, tau );
 				for ( let s = 0; s <= TEND / DT; s++ ) {
 					const tt = s * DT, e = VREF - v; let u = kp * e + ki * I; const sat = Math.abs( u ) > umax; u = Math.max( -umax, Math.min( umax, u ) );
 					if ( ! aw || ! sat || Math.sign( e ) !== Math.sign( u ) ) I += e * DT;
 					const onHill = hill && tt >= 6 && tt < 8; if ( onHill && sat ) hillSat = true;
-					v += ( K * ( u + ( onHill ? dh : 0 ) ) - v ) / tau * DT;
+					v += ( K * ( u + ( onHill ? dh : 0 ) ) - v ) / tauSafe * DT;
 					if ( s % 5 === 0 ) out.push( [ tt, v, u ] );
 					if ( tt < 6 ) peak = Math.max( peak, v ); else if ( tt >= 8 ) post = Math.max( post, v );
 				}
@@ -245,13 +261,22 @@
 				return { out, peak, settle, post, hillSat };
 			}
 			let best = { err: Infinity, K: 3, tau: .3 };
-			if ( meas.length ) for ( let K = 1; K <= 20; K += .2 ) for ( let tau = .05; tau <= 1.5; tau += .025 ) {
-				const r = run( P.kp, P.ki, P.umax, true, false, K, tau ); let err = 0;
-				for ( const [ mt, mv ] of meas ) { const j = Math.min( r.out.length - 1, Math.round( mt / .05 ) ); err += ( r.out[ j ][ 1 ] - mv ) ** 2; }
-				err = Math.sqrt( err / meas.length ); if ( err < best.err ) best = { err, K, tau };
+			if ( meas.length ) {
+				const evalGrid = ( kLo, kHi, kStep, tLo, tHi, tStep ) => {
+					for ( let K = kLo; K <= kHi + 1e-9; K += kStep ) for ( let tau = tLo; tau <= tHi + 1e-9; tau += tStep ) {
+						const r = run( P.kp, P.ki, P.umax, true, false, K, tau ); let err = 0;
+						for ( const [ mt, mv ] of meas ) { const j = Math.max( 0, Math.min( r.out.length - 1, Math.round( mt / .05 ) ) ); err += ( r.out[ j ][ 1 ] - mv ) ** 2; }
+						err = Math.sqrt( err / meas.length ); if ( err < best.err ) best = { err, K, tau };
+					}
+				};
+				evalGrid( 1, 20, 1.0, .05, 1.5, .1 );
+				evalGrid( Math.max( 1, best.K - 1.0 ), Math.min( 20, best.K + 1.0 ), .2, Math.max( .05, best.tau - .1 ), Math.min( 1.5, best.tau + .1 ), .025 );
 			}
 			const result = { P, VREF, TEND, runs, meas, run, best };
-			if ( ctx && typeof ctx === 'object' ) speedCache.set( ctx, result );
+			if ( cacheObj ) {
+				if ( ! bucket ) { bucket = new Map(); speedCache.set( cacheObj, bucket ); }
+				bucket.set( key, result );
+			}
 			return result;
 		},
 		/** Fit check without drawing: ok when the fitted motor follows the recorded speed within TOL_SPEED. */
@@ -261,6 +286,7 @@
 			return { ok: M.best.err <= TOL_SPEED, text: 'Matches the recorded speed within ' + ( M.best.err * 1000 ).toFixed( 0 ) + ' mm/s (limit ' + TOL_SPEED * 1000 + ' mm/s).' };
 		},
 		mount( root, ctx ) {
+			try {
 			const { P, VREF, TEND, runs, meas, run, best } = this.model( ctx );
 			root.innerHTML = `
 			<div class="ufs">
@@ -293,15 +319,17 @@
 			if ( $( 'sm' ) ) $( 'sm' ).addEventListener( 'change', draw );
 			function compute() {
 				r = run( st.kp, st.ki, st.umax, st.aw, st.hill, best.K, best.tau );
-				const over = Math.max( 0, ( r.peak - VREF ) / VREF * 100 ), el = $( 'sv' ), top = Math.max( ...r.out.map( p => p[ 1 ] ) ); el.classList.remove( 'is-bad', 'is-good' );
+				const denom = Math.abs( VREF ) > 1e-6 ? VREF : 1;
+				const over = Math.max( 0, ( r.peak - VREF ) / denom * 100 ), el = $( 'sv' ), top = Math.max( ...r.out.map( p => p[ 1 ] ) ); el.classList.remove( 'is-bad', 'is-good' );
 				if ( top < VREF * .97 ) { el.classList.add( 'is-bad' ); $( 'svn' ).innerHTML = top.toFixed( 2 ) + '<small>m/s top</small>'; $( 'sv1' ).textContent = st.umax * best.K < VREF * 1.05 ? 'Motor too weak.' : 'Too slow to get there.'; }
 				else if ( over > 15 ) { el.classList.add( 'is-bad' ); $( 'svn' ).innerHTML = over.toFixed( 0 ) + '<small>% overshoot</small>'; $( 'sv1' ).textContent = st.aw ? 'Too much memory.' : 'Wind-up.'; }
-				else if ( st.hill && ( r.post - VREF ) / VREF > .12 ) { el.classList.add( 'is-bad' ); $( 'svn' ).innerHTML = ( ( r.post - VREF ) / VREF * 100 ).toFixed( 0 ) + '<small>% surge</small>'; $( 'sv1' ).textContent = r.hillSat && ! st.aw ? 'Wind-up after the hill.' : 'Surges after the hill.'; }
+				else if ( st.hill && ( r.post - VREF ) / denom > .12 ) { el.classList.add( 'is-bad' ); $( 'svn' ).innerHTML = ( ( r.post - VREF ) / denom * 100 ).toFixed( 0 ) + '<small>% surge</small>'; $( 'sv1' ).textContent = r.hillSat && ! st.aw ? 'Wind-up after the hill.' : 'Surges after the hill.'; }
 				else { if ( r.settle !== null && r.settle < 4 ) el.classList.add( 'is-good' ); $( 'svn' ).innerHTML = ( r.settle === null ? '–' : r.settle.toFixed( 1 ) ) + '<small>s to settle</small>'; $( 'sv1' ).textContent = r.settle === null ? 'Never settles.' : ( st.hill ? 'Rides over the hill.' : 'Steady at ' + VREF + ' m/s.' ); }
 				draw();
 			}
 			function plot( c, h, series, lo, hi, refY ) {
-				const { g, w } = canvas( c, h ), L = 50, Rr = 10, T = 10, B = 22, W = w - L - Rr, H = h - T - B, X = x => L + x / TEND * W, Y = v => T + ( hi - v ) / ( hi - lo ) * H;
+				if ( ( c.clientWidth || 0 ) < 80 ) return;
+				const { g, w } = canvas( c, h ), L = 50, Rr = 10, T = 10, B = 22, W = Math.max( 1, w - L - Rr ), H = Math.max( 1, h - T - B ), span = Math.max( 1e-6, hi - lo ), X = x => L + x / TEND * W, Y = v => T + ( hi - v ) / span * H;
 				g.clearRect( 0, 0, w, h ); g.font = '11px Onest, sans-serif'; g.fillStyle = '#566270';
 				for ( let k = 0; k <= 4; k++ ) { const v = lo + k * ( hi - lo ) / 4, yy = Math.round( Y( v ) ) + .5; g.strokeStyle = '#E6EBEF'; g.beginPath(); g.moveTo( L, yy ); g.lineTo( L + W, yy ); g.stroke(); g.textAlign = 'right'; g.textBaseline = 'middle'; g.fillText( v.toFixed( 2 ), L - 6, yy ); }
 				for ( let x = 0; x <= TEND; x += 2 ) { g.textAlign = 'center'; g.textBaseline = 'top'; g.fillText( x + ' s', X( x ), T + H + 5 ); }
@@ -321,6 +349,10 @@
 			preset( 'orig' );
 			const ro = new ResizeObserver( () => draw() ); ro.observe( root );
 			return () => { alive = false; ro.disconnect(); };
+			} catch {
+				root.innerHTML = '<p class="ufs-note">Could not render simulation.</p>';
+				return () => {};
+			}
 		},
 	};
 

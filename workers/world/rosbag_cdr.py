@@ -12,6 +12,7 @@ from __future__ import annotations
 import sqlite3
 import struct
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 
@@ -63,6 +64,8 @@ class Cdr:
 
     def string(self) -> str:
         n = self.u32()  # length includes the trailing NUL
+        if n == 0 or self.p + n > len(self.b):
+            raise ValueError("CDR string length out of bounds")
         s = bytes(self.b[self.p:self.p + n - 1]).decode("utf-8", "replace")
         self.p += n
         return s
@@ -79,6 +82,8 @@ def decode_image(blob: bytes) -> tuple[float, str, bytes]:
     stamp, _ = r.header()
     fmt = r.string()
     n = r.u32()
+    if r.p + n > len(r.b):
+        raise ValueError("image payload shorter than its declared length")
     data = bytes(r.b[r.p:r.p + n])
     if data[:2] != b"\xff\xd8":
         raise ValueError(f"image payload is not a JPEG (format {fmt!r})")
@@ -138,15 +143,32 @@ class Bag:
     """Read-only access to bag_0.db3."""
 
     def __init__(self, path: str):
-        self.db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        uri = Path(path).resolve().as_uri() + "?mode=ro"
+        self.db = sqlite3.connect(uri, uri=True)
         self.topics = {name: tid for tid, name in self.db.execute("select id, name from topics")}
 
+    def close(self) -> None:
+        if getattr(self, "db", None) is not None:
+            self.db.close()
+            self.db = None
+
+    def __enter__(self) -> Bag:
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self.close()
+
     def span_ns(self) -> tuple[int, int]:
-        return self.db.execute("select min(timestamp), max(timestamp) from messages").fetchone()
+        row = self.db.execute("select min(timestamp), max(timestamp) from messages").fetchone()
+        if not row or row[0] is None or row[1] is None:
+            raise ValueError("bag has no messages")
+        return int(row[0]), int(row[1])
 
     def iter(self, topic: str, t0_ns: int | None = None, t1_ns: int | None = None):
         """Yield raw blobs of one topic, in receive order, optionally within a receive-time window."""
-        tid = self.topics[topic]
+        tid = self.topics.get(topic)
+        if tid is None:
+            return
         if t0_ns is None:
             q = self.db.execute("select data from messages where topic_id = ? order by timestamp", (tid,))
         else:
@@ -156,4 +178,7 @@ class Bag:
             yield blob
 
     def count(self, topic: str) -> int:
-        return self.db.execute("select count(*) from messages where topic_id = ?", (self.topics[topic],)).fetchone()[0]
+        tid = self.topics.get(topic)
+        if tid is None:
+            return 0
+        return self.db.execute("select count(*) from messages where topic_id = ?", (tid,)).fetchone()[0]

@@ -25,6 +25,12 @@ class Unfold_Stats {
 		if ( '' === $ua || preg_match( '/bot|crawl|spider|slurp|headless|preview/', $ua ) ) {
 			return new WP_REST_Response( null, 204 );
 		}
+		$ip       = (string) ( $_SERVER['REMOTE_ADDR'] ?? '' ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput
+		$rate_key = 'unfold_trk_' . md5( $ip . '|' . $id . '|' . $kind );
+		if ( false !== get_transient( $rate_key ) ) {
+			return new WP_REST_Response( null, 204 );
+		}
+		set_transient( $rate_key, 1, MINUTE_IN_SECONDS );
 		$key   = 'view' === $kind ? '_unfold_views' : '_unfold_sim_uses';
 		update_post_meta( $id, $key, (int) get_post_meta( $id, $key, true ) + 1 );
 		$daily = get_post_meta( $id, '_unfold_daily', true );
@@ -98,23 +104,39 @@ class Unfold_Stats {
 
 	/** Everything the instructor overview shows, in one pass over all projects. */
 	public static function overview() {
-		$ids   = get_posts( array( 'post_type' => Unfold_Post_Type::TYPE, 'post_status' => array( 'publish', 'draft', 'pending', 'private' ), 'numberposts' => -1, 'fields' => 'ids' ) );
+		$posts = get_posts( array( 'post_type' => Unfold_Post_Type::TYPE, 'post_status' => array( 'publish', 'draft', 'pending', 'private' ), 'numberposts' => 500 ) );
 		$days  = self::day_keys();
 		$daily = array_fill_keys( $days, array( 'view' => 0, 'sim' => 0 ) );
 		$rows  = array();
 		$waits = array();
 		$now       = time();
 		$viewer_id = get_current_user_id();
-		$is_lead   = $viewer_id ? Unfold_Accounts::can_manage_roles( $viewer_id ) : true;
+		$is_lead   = $viewer_id ? Unfold_Accounts::can_manage_roles( $viewer_id ) : false;
+		if ( $posts && function_exists( 'cache_users' ) ) {
+			$uids = array();
+			foreach ( $posts as $p ) {
+				if ( $p->post_author ) {
+					$uids[] = (int) $p->post_author;
+				}
+				$rid = (int) get_post_meta( $p->ID, Unfold_Workflow::META_REVIEWER, true );
+				if ( $rid ) {
+					$uids[] = $rid;
+				}
+			}
+			if ( $uids ) {
+				cache_users( array_unique( $uids ) );
+			}
+		}
 
-		foreach ( $ids as $id ) {
+		foreach ( $posts as $p ) {
+			$id         = $p->ID;
 			$state      = Unfold_Workflow::state( $id );
-			$can_review = $viewer_id ? Unfold_Workflow::can_review( $id, $viewer_id ) : true;
+			$can_review = $viewer_id ? Unfold_Workflow::can_review( $id, $viewer_id ) : false;
 			if ( ! $is_lead && ! $can_review && 'approved' !== $state ) {
 				continue;
 			}
 			$t             = self::timings( Unfold_Workflow::events( $id ) );
-			$author        = get_userdata( (int) get_post_field( 'post_author', $id ) );
+			$author        = get_userdata( (int) $p->post_author );
 			$reviewer_id   = Unfold_Workflow::assigned_reviewer( $id );
 			$reviewer_name = $reviewer_id ? Unfold_Workflow::reviewer_name( $id ) : '';
 			$counts        = get_post_meta( $id, '_unfold_daily', true );
@@ -128,17 +150,17 @@ class Unfold_Stats {
 			$waits  = array_merge( $waits, $t['waits'] );
 			$rows[] = array(
 				'id'            => $id,
-				'title'         => get_the_title( $id ),
+				'title'         => get_the_title( $p ),
 				'state'         => $state,
 				'owner'         => $author ? $author->display_name : '—',
 				'reviewer_id'   => $reviewer_id,
 				'reviewer_name' => $reviewer_name,
 				'can_review'    => $can_review,
 				'waiting'       => 'submitted' === $state && $t['pending_since'] ? $now - $t['pending_since'] : null,
-				'modified'      => (int) get_post_timestamp( $id, 'modified' ),
+				'modified'      => (int) get_post_timestamp( $p, 'modified' ),
 				'daily_views'   => $views,
 				'sim_uses'      => (int) get_post_meta( $id, '_unfold_sim_uses', true ),
-				'url'           => 'approved' === $state ? get_permalink( $id ) : null,
+				'url'           => 'approved' === $state ? get_permalink( $p ) : null,
 			);
 		}
 
@@ -175,8 +197,9 @@ class Unfold_Stats {
 		if ( null === $seconds ) {
 			return '—';
 		}
-		if ( $seconds < HOUR_IN_SECONDS ) {
-			return sprintf( _n( '%d min', '%d min', max( 1, (int) round( $seconds / 60 ) ), 'unfold' ), max( 1, (int) round( $seconds / 60 ) ) );
+		$mins = max( 1, (int) round( $seconds / 60 ) );
+		if ( $mins < 60 ) {
+			return sprintf( _n( '%d min', '%d min', $mins, 'unfold' ), $mins );
 		}
 		if ( $seconds < 2 * DAY_IN_SECONDS ) {
 			$h = (int) round( $seconds / HOUR_IN_SECONDS );

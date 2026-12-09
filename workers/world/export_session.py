@@ -71,9 +71,16 @@ def level_rotation(accel_g: np.ndarray) -> tuple[np.ndarray, float, float]:
     The accelerometer measures the reaction to gravity, so its long-run mean points up.
     """
     up = accel_g.mean(0)
-    up /= np.linalg.norm(up)
+    up_norm = np.linalg.norm(up)
+    if up_norm < 1e-9:
+        raise ValueError("Accelerometer mean vector is near zero")
+    up = up / up_norm
     x = np.array([1.0, 0.0, 0.0]) - up[0] * up
-    x /= np.linalg.norm(x)
+    x_norm = np.linalg.norm(x)
+    if x_norm < 1e-6:
+        x = np.array([0.0, 1.0, 0.0]) - up[1] * up
+        x_norm = np.linalg.norm(x)
+    x = x / x_norm
     y = np.cross(up, x)
     R = np.vstack([x, y, up])
     tilt = math.degrees(math.acos(max(-1.0, min(1.0, up[2]))))
@@ -123,64 +130,68 @@ def main() -> None:
     t_start_wall = time.time()
     src = os.path.abspath(args.session_folder)
     bag_path = os.path.join(src, "bag", "bag_0.db3")
-    bag = Bag(bag_path)
-    notes = read_notes(src)
-    offset = img_time_offset(notes)
-    rec0_ns, rec1_ns = bag.span_ns()
-    rec0 = rec0_ns * 1e-9
+    with Bag(bag_path) as bag:
+        notes = read_notes(src)
+        offset = img_time_offset(notes)
+        rec0_ns, rec1_ns = bag.span_ns()
+        rec0 = rec0_ns * 1e-9
 
-    # --- IMU for the whole session: small, needed for the level frame and the window choice
-    imu_t, gyro, acc = [], [], []
-    for blob in bag.iter(TOPIC_IMU):
-        s = decode_imu(blob)
-        imu_t.append(s.t); gyro.append(s.gyro); acc.append(s.accel)
-    imu_t = np.array(imu_t); gyro = np.array(gyro); acc = np.array(acc)
-    order = np.argsort(imu_t)
-    imu_t, gyro, acc = imu_t[order], gyro[order], acc[order]
-    acc_units_g = 0.8 < float(np.linalg.norm(acc, axis=1).mean()) < 1.2
-    acc_g = acc if acc_units_g else acc / G
-    R, tilt, roll = level_rotation(acc_g)
-    yaw_rate = gyro @ R[2]
-    fwd_accel = (acc_g @ R[0]) * G
+        # --- IMU for the whole session: small, needed for the level frame and the window choice
+        imu_t, gyro, acc = [], [], []
+        for blob in bag.iter(TOPIC_IMU):
+            s = decode_imu(blob)
+            imu_t.append(s.t); gyro.append(s.gyro); acc.append(s.accel)
+        if not imu_t:
+            sys.exit("No IMU messages in bag.")
+        imu_t = np.array(imu_t); gyro = np.array(gyro); acc = np.array(acc)
+        order = np.argsort(imu_t)
+        imu_t, gyro, acc = imu_t[order], gyro[order], acc[order]
+        acc_units_g = 0.8 < float(np.linalg.norm(acc, axis=1).mean()) < 1.2
+        acc_g = acc if acc_units_g else acc / G
+        R, tilt, roll = level_rotation(acc_g)
+        yaw_rate = gyro @ R[2]
+        fwd_accel = (acc_g @ R[0]) * G
 
-    # --- Clip window (absolute seconds); only messages inside it (plus a margin) are read below
-    lo = max(rec0, float(imu_t[0])) + 1.0
-    hi = rec1_ns * 1e-9 - 1.0
-    duration = (hi - lo) if args.duration == 0 else args.duration
-    if args.start is not None:
-        w0 = rec0 + args.start
-    else:
-        w0 = pick_window(imu_t, yaw_rate, duration, lo, hi)
-    w1 = w0 + duration
-    margin_ns = int(2e9)
-    q0, q1 = int(w0 * 1e9) - margin_ns, int(w1 * 1e9) + margin_ns
+        # --- Clip window (absolute seconds); only messages inside it (plus a margin) are read below
+        lo = max(rec0, float(imu_t[0])) + 1.0
+        hi = rec1_ns * 1e-9 - 1.0
+        duration = (hi - lo) if args.duration == 0 else args.duration
+        if args.start is not None:
+            w0 = rec0 + args.start
+        else:
+            w0 = pick_window(imu_t, yaw_rate, duration, lo, hi)
+        w1 = w0 + duration
+        margin_ns = int(2e9)
+        q0, q1 = int(w0 * 1e9) - margin_ns, int(w1 * 1e9) + margin_ns
 
-    out = os.path.abspath(args.out_folder)
-    if os.path.isdir(out):
-        shutil.rmtree(out)
-    os.makedirs(os.path.join(out, "frames"))
-    os.makedirs(os.path.join(out, "lidar"))
+        out = os.path.abspath(args.out_folder)
+        if os.path.isdir(out):
+            shutil.rmtree(out)
+        os.makedirs(os.path.join(out, "frames"))
+        os.makedirs(os.path.join(out, "lidar"))
 
-    # --- LiDAR scans in the window (stamps first, decode the kept ones afterwards)
-    scans = []
-    for blob in bag.iter(TOPIC_LIDAR, q0, q1):
-        st, _, _ = decode_lidar(blob)
-        scans.append((st, blob))
-    scans.sort(key=lambda s: s[0])
-    scan_t = np.array([s[0] for s in scans])
+        # --- LiDAR scans in the window (stamps first, decode the kept ones afterwards)
+        scans = []
+        for blob in bag.iter(TOPIC_LIDAR, q0, q1):
+            st, _, _ = decode_lidar(blob)
+            scans.append((st, blob))
+        scans.sort(key=lambda s: s[0])
+        scan_t = np.array([s[0] for s in scans])
 
-    # --- Camera frames: corrected capture time, every FRAME_STEP-th inside the window
-    cams = []
-    for blob in bag.iter(TOPIC_IMAGE, q0, q1):
-        st, fmt, jpg = decode_image(blob)
-        cams.append((st + offset, jpg))
-    cams.sort(key=lambda c: c[0])
-    cams = [c for c in cams if w0 <= c[0] < w1][::FRAME_STEP]
-    if not cams or not len(scan_t):
-        sys.exit("No camera frames or LiDAR scans in the chosen window.")
+        # --- Camera frames: corrected capture time, every FRAME_STEP-th inside the window
+        cams = []
+        for blob in bag.iter(TOPIC_IMAGE, q0, q1):
+            st, fmt, jpg = decode_image(blob)
+            cams.append((st + offset, jpg))
+        cams.sort(key=lambda c: c[0])
+        cams = [c for c in cams if w0 <= c[0] < w1][::FRAME_STEP]
+        if not cams or not len(scan_t):
+            sys.exit("No camera frames or LiDAR scans in the chosen window.")
+        counts = {TOPIC_IMAGE: bag.count(TOPIC_IMAGE), TOPIC_LIDAR: bag.count(TOPIC_LIDAR), TOPIC_IMU: bag.count(TOPIC_IMU)}
     t0 = cams[0][0]  # clip time 0 = first kept frame (corrected capture time)
 
     frames, used_scans, errors = [], {}, []
+    h = round(1232 * FRAME_WIDTH / 1640)
     for i, (tc, jpg) in enumerate(cams):
         j = int(np.argmin(np.abs(scan_t - tc)))
         errors.append(abs(float(scan_t[j]) - tc))
@@ -222,7 +233,8 @@ def main() -> None:
     calib = {}
     cj = os.path.join(src, "calib", "calib_final.json")
     if os.path.exists(cj):
-        cal = json.load(open(cj, encoding="utf-8"))
+        with open(cj, encoding="utf-8") as fh:
+            cal = json.load(fh)
         calib["T_lidar_camera"] = {
             "value": cal.get("results", {}).get("T_lidar_camera"),
             "layout": "[x, y, z, qx, qy, qz, qw] (metres, unit quaternion)",
@@ -248,7 +260,7 @@ def main() -> None:
         "session": notes.get("session", os.path.basename(src)),
         "platform": notes.get("platform"),
         "recorded": {"start_epoch": round(rec0, 3), "end_epoch": round(rec1_ns * 1e-9, 3), "duration_s": round((rec1_ns - rec0_ns) * 1e-9, 2),
-                     "counts": {TOPIC_IMAGE: bag.count(TOPIC_IMAGE), TOPIC_LIDAR: bag.count(TOPIC_LIDAR), TOPIC_IMU: bag.count(TOPIC_IMU)}},
+                     "counts": counts},
         "clip": {"start_s": round(w0 - rec0, 2), "duration_s": round(cams[-1][0] - t0, 3), "selected": "manual (--start)" if args.start is not None else "auto: most turning (IMU yaw rate)"},
         "time_base": {
             "t0_epoch": round(t0, 6),
@@ -260,7 +272,7 @@ def main() -> None:
         },
         "rates": {"frames_fps": round(15 / FRAME_STEP, 2), "camera_source_hz": 15, "lidar_source_hz": 10, "imu_source_hz": 200, "imu_export_hz": IMU_RATE},
         "sync": {"rule": "each kept frame is paired with the LiDAR scan whose header stamp is nearest", "error_ms": {"max": round(float(err_ms.max()), 2), "median": round(float(np.median(err_ms)), 2), "mean": round(float(err_ms.mean()), 2)}},
-        "frames": {"count": len(frames), "width": FRAME_WIDTH, "height": round(1232 * FRAME_WIDTH / 1640), "jpeg_quality": JPEG_QUALITY, "items": frames},
+        "frames": {"count": len(frames), "width": FRAME_WIDTH, "height": h, "jpeg_quality": JPEG_QUALITY, "items": frames},
         "lidar": {
             "count": len(scan_list),
             "format": "planar little-endian: int16 x[n], int16 y[n], int16 z[n] (centimetres, sensor frame), then uint8 reflectivity[n]; n = file_size / 7",

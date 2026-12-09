@@ -68,9 +68,19 @@
 	// Reading an uploaded file into the box lets the editor see it before saving.
 	file && file.addEventListener( 'change', function () {
 		var f = file.files && file.files[ 0 ];
+		file.value = '';
 		if ( ! f ) return;
+		if ( f.size > 10 * 1024 * 1024 ) {
+			live.textContent = 'JSON file is too large (max 10 MB).';
+			live.className = 'unfold-live is-error';
+			return;
+		}
 		var r = new FileReader();
 		r.onload = function () { ta.value = String( r.result ); check(); };
+		r.onerror = function () {
+			live.textContent = 'Could not read the selected file.';
+			live.className = 'unfold-live is-error';
+		};
 		r.readAsText( f );
 	} );
 } )();

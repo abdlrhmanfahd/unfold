@@ -70,7 +70,7 @@
 	// Render $...$ math in titles and labels (KaTeX auto-render, if loaded).
 	function mathify( node ) {
 		if ( window.renderMathInElement && /\$[^$]+\$/.test( node.textContent ) ) {
-			window.renderMathInElement( node, { delimiters: [ { left: '$', right: '$', display: false } ], throwOnError: false } );
+			window.renderMathInElement( node, { delimiters: [ { left: '$', right: '$', display: false } ], throwOnError: false, trust: false } );
 		}
 		return node;
 	}
@@ -80,7 +80,8 @@
 		var changed = opts.onChange || function () {};
 
 		function resolve( s ) {
-			while ( s && s.$ref ) s = defs[ s.$ref.replace( '#/$defs/', '' ) ] || {};
+			var depth = 0;
+			while ( s && s.$ref && depth++ < 16 ) s = defs[ s.$ref.replace( '#/$defs/', '' ) ] || {};
 			return s || {};
 		}
 		function types( s ) { return [].concat( s.type || [] ); }
@@ -181,7 +182,11 @@
 				input = el( 'input', { id: id, type: 'number', step: t.indexOf( 'integer' ) !== -1 ? '1' : 'any', value: value === null || value === undefined ? '' : value, inputmode: 'decimal' } );
 				input.addEventListener( 'input', function () {
 					var v = input.value.trim();
-					set( v === '' ? null : ( t.indexOf( 'integer' ) !== -1 && t.indexOf( 'number' ) === -1 ? parseInt( v, 10 ) : parseFloat( v ) ) );
+					if ( v === '' ) { set( null ); }
+					else {
+						var parsed = t.indexOf( 'integer' ) !== -1 && t.indexOf( 'number' ) === -1 ? parseInt( v, 10 ) : parseFloat( v );
+						set( Number.isFinite( parsed ) ? parsed : null );
+					}
 					changed();
 				} );
 			} else {
@@ -211,7 +216,11 @@
 			}
 			num.addEventListener( 'input', function () {
 				var v = num.value.trim();
-				obj.value = v === '' ? null : ( integer ? parseInt( v, 10 ) : parseFloat( v ) );
+				if ( v === '' ) { obj.value = null; }
+				else {
+					var parsed = integer ? parseInt( v, 10 ) : parseFloat( v );
+					obj.value = Number.isFinite( parsed ) ? parsed : null;
+				}
 				if ( obj.status === 'missing_confirmed' && obj.value !== null ) obj.status = 'confirmed';
 				paint(); changed();
 			} );
@@ -284,7 +293,7 @@
 				preview.innerHTML = '';
 				arr.forEach( function ( eq ) {
 					var d = el( 'div', { class: 'uff-eq' } );
-					try { window.katex.render( eq, d, { displayMode: true, throwOnError: false } ); } catch { d.textContent = eq; }
+					try { window.katex.render( eq, d, { displayMode: true, throwOnError: false, trust: false } ); } catch { d.textContent = eq; }
 					preview.appendChild( d );
 				} );
 			}
@@ -331,7 +340,6 @@
 				} ) );
 			}
 			draw();
-			box.__redraw = draw;
 			return box;
 		}
 
@@ -389,7 +397,6 @@
 		var dl = el( 'datalist', { id: 'uff-files' } );
 		( opts.files || [] ).forEach( function ( f ) { dl.appendChild( el( 'option', { value: f } ) ); } );
 		root.appendChild( dl );
-		var sections = [];
 		Object.keys( schema.properties ).forEach( function ( k ) {
 			if ( HIDDEN[ k ] ) return;
 			var s = resolve( schema.properties[ k ] );
@@ -413,7 +420,6 @@
 			else body = objectFields( k, s, data[ k ] );
 			sec.appendChild( body );
 			root.appendChild( sec );
-			sections.push( sec );
 		} );
 
 		// Redraw reference-dependent parts when subsystems change (names/ids used elsewhere).

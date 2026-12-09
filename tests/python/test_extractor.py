@@ -211,13 +211,13 @@ class ExtractorWorkerTests(unittest.TestCase):
             with mock.patch.object(uw.requests, "post", return_value=fake_resp) as post:
                 client = uw.LLMClient(
                     provider="openai_compat",
-                    model="gpt-4o-mini",
+                    model="gpt-4.1-mini",
                     api_key="job-secret-key",
                     base_url="https://api.openai.com/v1/",
                 )
                 res, meta = client.ask_json("sys", [{"type": "text", "text": "hello"}])
                 self.assertTrue(res["byok"])
-                self.assertEqual(meta["model"], "gpt-4o-mini")
+                self.assertEqual(meta["model"], "gpt-4.1-mini")
                 self.assertEqual(post.call_args.args[0], "https://api.openai.com/v1/chat/completions")
                 self.assertEqual(post.call_args.kwargs["headers"]["Authorization"], "Bearer job-secret-key")
 
@@ -258,7 +258,7 @@ class ExtractorWorkerTests(unittest.TestCase):
             {"path": "report.pdf", "size": 100, "kind": "report", "blocked": False},
             {"path": "activity_brief.pdf", "size": 100, "kind": "report", "blocked": False},
         ]
-        client = uw.LLMClient("gemini", model="gemini-2.5-pro", api_key="demo-gemini-value-1")
+        client = uw.LLMClient("gemini", model="gemini-3.1-pro", api_key="demo-gemini-value-1")
         with mock.patch.object(
             uw.LLMClient,
             "ask_json",
@@ -301,7 +301,7 @@ class ExtractorWorkerTests(unittest.TestCase):
                 self.assertIn("Fleet Robot", prompt)
                 self.assertTrue(get_mock.called)
 
-    def test_generate_cover_image_uses_gemini_25_flash_image_with_header_key(self):
+    def test_generate_cover_image_uses_gemini_image_model_with_header_key(self):
         import base64 as b64
         fake_png = b"\x89PNG\r\n\x1a\n" + b"1" * 1024
         ok_resp = mock.Mock()
@@ -317,7 +317,7 @@ class ExtractorWorkerTests(unittest.TestCase):
             self.assertEqual(img_bytes, fake_png)
             self.assertEqual(mime, "image/png")
             self.assertIn("2D vector illustration", prompt)
-            self.assertIn("gemini-4-hydrogen:generateContent", post_mock.call_args.args[0])
+            self.assertIn("gemini-3.1-pro-image:generateContent", post_mock.call_args.args[0])
             self.assertEqual(post_mock.call_args.kwargs["headers"]["x-goog-api-key"], "demo-gemini-value-1")
             self.assertNotIn("params", post_mock.call_args.kwargs)
 
@@ -326,16 +326,15 @@ class ExtractorWorkerTests(unittest.TestCase):
         bad_resp.status_code = 400
         with mock.patch.dict(os.environ, {"UNFOLD_IMAGE_FALLBACK": "0"}):
             with mock.patch.object(uw.requests, "post", side_effect=[bad_resp, ok_resp]) as post_mock:
-                client = uw.LLMClient("gemini", model="gemini-2.5-flash", api_key="demo-gemini-value-1")
+                client = uw.LLMClient("gemini", model="gemini-3.1-flash", api_key="demo-gemini-value-1")
                 res = uw.generate_cover_image(client, {"meta": {"title": "Safe Stopping", "short_description": "LiDAR obstacle avoidance"}})
                 self.assertIsNotNone(res)
-                self.assertIn("gemini-2.5-flash:generateContent", post_mock.call_args_list[0].args[0])
-                self.assertIn("gemini-2.5-flash-image:generateContent", post_mock.call_args_list[1].args[0])
+                self.assertIn("gemini-3.1-pro-image:generateContent", post_mock.call_args_list[0].args[0])
+                self.assertIn("gemini-3.1-flash-image:generateContent", post_mock.call_args_list[1].args[0])
 
     def test_generate_cover_image_falls_back_to_pollinations_when_gemini_blocked(self):
         geo_err = mock.Mock(ok=False, status_code=400, text='{"error":{"message":"Image generation is not available in your country."}}')
         quota_err = mock.Mock(ok=False, status_code=429, text='{"error":{"message":"You exceeded your current quota"}}')
-        not_found = mock.Mock(ok=False, status_code=404, text='{"error":{"message":"not found"}}')
         fb_png = b"\x89PNG\r\n\x1a\n" + b"2" * 2048
         fb_ok = mock.Mock(ok=True, status_code=200, headers={"Content-Type": "image/jpeg"}, content=fb_png)
 
@@ -358,16 +357,17 @@ class ExtractorWorkerTests(unittest.TestCase):
 
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("UNFOLD_IMAGE_FALLBACK", None)
-            with mock.patch.object(uw.requests, "post", side_effect=[geo_err, quota_err, quota_err, not_found, not_found]):
+            with mock.patch.object(uw.requests, "post", side_effect=[geo_err, geo_err, quota_err, quota_err]):
                 with mock.patch.object(uw.requests, "get", return_value=fb_ok) as get_mock:
                     with mock.patch.object(uw.time, "sleep"):
                         res = uw.generate_cover_image(uw.LLMClient("gemini", model="gemini-4-hydrogen", api_key="k1"), proj)
                         self.assertIsNotNone(res)
                         self.assertEqual(res[0], fb_png)
                         self.assertIn("image.pollinations.ai/prompt/", get_mock.call_args.args[0])
+                        self.assertIn("model=flux", get_mock.call_args.args[0])
 
             with mock.patch.dict(os.environ, {"UNFOLD_IMAGE_FALLBACK": "0"}):
-                with mock.patch.object(uw.requests, "post", side_effect=[geo_err, quota_err, quota_err, not_found, not_found]):
+                with mock.patch.object(uw.requests, "post", side_effect=[geo_err, geo_err, quota_err, quota_err]):
                     with mock.patch.object(uw.requests, "get") as get_mock:
                         self.assertIsNone(uw.generate_cover_image(uw.LLMClient("gemini", model="gemini-4-hydrogen", api_key="k1"), proj))
                         get_mock.assert_not_called()
@@ -517,15 +517,15 @@ class ExtractorWorkerTests(unittest.TestCase):
             self.assertGreaterEqual(q3_payload["options"]["num_predict"], 8192)
 
             post.reset_mock()
-            qwen2 = uw.LLMClient("ollama", model="qwen2.5:3b")
-            qwen2.ask_json("sys", [{"type": "text", "text": "hello"}])
-            q2_payload = post.call_args.kwargs["json"]
-            self.assertNotIn("think", q2_payload)
+            llama3 = uw.LLMClient("ollama", model="llama3.1:8b")
+            llama3.ask_json("sys", [{"type": "text", "text": "hello"}])
+            l3_payload = post.call_args.kwargs["json"]
+            self.assertNotIn("think", l3_payload)
 
             with mock.patch.object(uw.LLMClient, "ask_json", return_value=({"schema_version": "0.2"}, {"model": "qwen3:14b", "usage": {"input_tokens": 1, "output_tokens": 1, "cache_read_input_tokens": 0}})) as ask_mock:
                 uw.extract_project(qwen3, buf.getvalue(), files, "report.pdf", schema)
                 self.assertIn('"properties"', ask_mock.call_args.args[0])
-                uw.extract_project(qwen2, buf.getvalue(), files, "report.pdf", schema)
+                uw.extract_project(llama3, buf.getvalue(), files, "report.pdf", schema)
                 self.assertIn("NEVER invent filenames", ask_mock.call_args.args[0])
 
     def test_enforce_rules_clamps_question_headline_and_dangling_subsystems(self):
@@ -564,6 +564,67 @@ class ExtractorWorkerTests(unittest.TestCase):
         self.assertIsNone(out["results"]["media"][0]["part"])
         self.assertEqual(out["connections"], [])
         self.assertEqual(out["sensors"][0]["used_by"], ["lidar_detect"])
+
+    def test_gemini_4_filters_thought_parts_sets_thinking_config_and_falls_back(self):
+        not_found = mock.Mock(ok=False, status_code=404, headers={}, text='{"error":{"message":"Model not found"}}')
+        not_found.json.return_value = {"error": {"message": "Model not found"}}
+        rate_limited = mock.Mock(ok=False, status_code=429, headers={"Retry-After": "1"}, text='{"error":{"message":"Quota"}}')
+        ok_resp = mock.Mock(ok=True, status_code=200, headers={})
+        ok_resp.json.return_value = {
+            "candidates": [{
+                "content": {
+                    "parts": [
+                        {"thought": True, "text": "Let me analyze {broken json..."},
+                        {"text": '{"schema_version": "0.2", "ok": true}'},
+                    ]
+                }
+            }],
+            "usageMetadata": {"promptTokenCount": 42, "candidatesTokenCount": 12},
+        }
+        with mock.patch.object(uw.time, "sleep") as sleep_mock:
+            with mock.patch.object(uw.requests, "post", side_effect=[rate_limited, ok_resp]) as post:
+                client = uw.LLMClient("gemini", model="gemini-4-hydrogen", api_key="demo-gemini-value-1")
+                res, meta = client.ask_json("sys", [{"type": "text", "text": "hello"}])
+                self.assertTrue(res["ok"])
+                self.assertEqual(meta["model"], "gemini-4-hydrogen")
+                gen_cfg = post.call_args.kwargs["json"]["generationConfig"]
+                self.assertNotIn("temperature", gen_cfg)
+                self.assertEqual(gen_cfg["thinkingConfig"]["thinkingLevel"], "medium")
+                self.assertTrue(sleep_mock.called)
+
+        with mock.patch.object(uw.requests, "post", side_effect=[not_found, ok_resp]) as post2:
+            client = uw.LLMClient("gemini", model="gemini-4-hydrogen", api_key="demo-gemini-value-1")
+            res, meta = client.ask_json("sys", [{"type": "text", "text": "hello"}])
+            self.assertTrue(res["ok"])
+            self.assertEqual(meta["model"], "gemini-3.1-pro")
+            self.assertIn("gemini-3.1-pro:generateContent", post2.call_args_list[1].args[0])
+
+    def test_ssrf_validation_and_docx_table_attributes(self):
+        for bad_url in ("http://127.0.0.1:8080/v1", "https://169.254.169.254/latest", "https://10.0.0.5/v1", "https://internal.local/v1"):
+            with self.assertRaises(ValueError):
+                uw.LLMClient("openai_compat", api_key="k", base_url=bad_url)
+        with self.assertRaises(ValueError):
+            uw.LLMClient("gemini", model="../../bad", api_key="k")
+
+        docx_buf = io.BytesIO()
+        xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
+            '<w:tbl w:id="1"><w:tr><w:tc w:val="a"><w:p><w:r><w:t>Metric</w:t></w:r></w:p></w:tc>'
+            '<w:tc w:val="b"><w:p><w:r><w:t>98%</w:t></w:r></w:p></w:tc></w:tr></w:tbl>'
+            '</w:body></w:document>'
+        )
+        with zipfile.ZipFile(docx_buf, "w") as dz:
+            dz.writestr("word/document.xml", xml)
+        self.assertIn("Metric | 98%", uw.docx_text(docx_buf.getvalue()))
+
+    def test_ollama_stays_offline_without_pollinations_opt_in(self):
+        sample = {"meta": {"title": "Offline Rover", "short_description": "Local test"}}
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("UNFOLD_IMAGE_FALLBACK", None)
+            with mock.patch.object(uw.requests, "get") as get_mock:
+                self.assertIsNone(uw.generate_cover_image(uw.LLMClient("ollama"), sample))
+                get_mock.assert_not_called()
 
 
 if __name__ == "__main__":

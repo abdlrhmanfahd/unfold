@@ -100,13 +100,15 @@ class Unfold_Validator {
 	 * ------------------------------------------------------------------ */
 
 	private function resolve( $schema ) {
-		while ( isset( $schema['$ref'] ) ) {
+		$depth = 0;
+		while ( isset( $schema['$ref'] ) && $depth < 16 ) {
 			$ref = $schema['$ref'];
 			if ( 0 !== strpos( $ref, '#/$defs/' ) ) {
 				break;
 			}
 			$name   = substr( $ref, 8 );
 			$schema = self::schema()['$defs'][ $name ] ?? array();
+			$depth++;
 		}
 		return $schema;
 	}
@@ -214,7 +216,10 @@ class Unfold_Validator {
 		if ( 'array' === $actual || ( 'object' !== $actual && is_array( $value ) ) ) {
 			$this->check_array( $value, $schema, $path );
 		}
-		if ( 'object' === $actual || ( array() === $value && in_array( 'object', (array) ( $schema['type'] ?? array() ), true ) ) ) {
+		$expects_object = in_array( 'object', (array) ( $schema['type'] ?? array() ), true )
+			|| isset( $schema['properties'] )
+			|| isset( $schema['required'] );
+		if ( 'object' === $actual || ( array() === $value && $expects_object ) ) {
 			$this->check_object( $value, $schema, $path );
 		}
 	}

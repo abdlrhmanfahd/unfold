@@ -50,11 +50,11 @@ class Unfold_Frontend {
 		wp_enqueue_script( 'unfold-qcar-hero' );
 		// The halo: every published project and 3D world, circling the car until it is unfolded.
 		$halo = array();
-		foreach ( get_posts( array( 'post_type' => Unfold_Post_Type::TYPE, 'post_status' => 'publish', 'numberposts' => -1, 'orderby' => 'date', 'order' => 'DESC' ) ) as $p ) {
+		foreach ( get_posts( array( 'post_type' => Unfold_Post_Type::TYPE, 'post_status' => 'publish', 'numberposts' => 50, 'orderby' => 'date', 'order' => 'DESC' ) ) as $p ) {
 			$halo[] = array( 'n' => html_entity_decode( get_the_title( $p ), ENT_QUOTES | ENT_HTML5, 'UTF-8' ), 'u' => get_permalink( $p ), 'k' => 'p' );
 		}
 		if ( class_exists( 'Unfold_Worlds' ) ) {
-			foreach ( get_posts( array( 'post_type' => Unfold_Worlds::WORLD, 'post_status' => 'publish', 'numberposts' => -1, 'orderby' => 'date', 'order' => 'DESC' ) ) as $w ) {
+			foreach ( get_posts( array( 'post_type' => Unfold_Worlds::WORLD, 'post_status' => 'publish', 'numberposts' => 50, 'orderby' => 'date', 'order' => 'DESC' ) ) as $w ) {
 				$halo[] = array( 'n' => Unfold_Worlds::plain_title( $w ), 'u' => get_permalink( $w ), 'k' => 'w' );
 			}
 		}
@@ -128,6 +128,10 @@ class Unfold_Frontend {
 
 	/** Published projects that have valid data, richest (most simulations) first. */
 	private static function published() {
+		static $cache = null;
+		if ( null !== $cache ) {
+			return $cache;
+		}
 		$out = array();
 		foreach ( get_posts( array( 'post_type' => Unfold_Post_Type::TYPE, 'post_status' => 'publish', 'numberposts' => 50 ) ) as $p ) {
 			$d = Unfold_Store::get( $p->ID );
@@ -136,7 +140,8 @@ class Unfold_Frontend {
 			}
 		}
 		usort( $out, static function ( $a, $b ) { return Unfold_Render::playable( $b[1] ) <=> Unfold_Render::playable( $a[1] ); } );
-		return $out;
+		$cache = $out;
+		return $cache;
 	}
 
 	/** [unfold_featured] — one real published project in a frame, for the home page. */

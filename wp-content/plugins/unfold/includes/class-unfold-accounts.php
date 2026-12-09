@@ -45,7 +45,12 @@ class Unfold_Accounts {
 		$host   = defined( 'UNFOLD_SMTP_HOST' ) ? (string) UNFOLD_SMTP_HOST : (string) get_option( 'unfold_smtp_host', '' );
 		$port   = defined( 'UNFOLD_SMTP_PORT' ) ? (int) UNFOLD_SMTP_PORT : (int) get_option( 'unfold_smtp_port', 587 );
 		$user   = defined( 'UNFOLD_SMTP_USER' ) ? (string) UNFOLD_SMTP_USER : (string) get_option( 'unfold_smtp_user', '' );
-		$pass   = defined( 'UNFOLD_SMTP_PASS' ) ? (string) UNFOLD_SMTP_PASS : (string) get_option( 'unfold_smtp_pass', '' );
+		$raw_pass = defined( 'UNFOLD_SMTP_PASS' ) ? (string) UNFOLD_SMTP_PASS : (string) get_option( 'unfold_smtp_pass', '' );
+		if ( '' !== $raw_pass && ( 0 === strpos( $raw_pass, 'v1:' ) || 0 === strpos( $raw_pass, 'v1c:' ) ) ) {
+			$pass = Unfold_AI::decrypt_secret( $raw_pass );
+		} else {
+			$pass = $raw_pass;
+		}
 		$from   = defined( 'UNFOLD_SMTP_FROM' ) ? (string) UNFOLD_SMTP_FROM : (string) get_option( 'unfold_smtp_from', '' );
 		$secure = defined( 'UNFOLD_SMTP_SECURE' ) ? strtolower( (string) UNFOLD_SMTP_SECURE ) : strtolower( (string) get_option( 'unfold_smtp_secure', 'tls' ) );
 		if ( ! in_array( $secure, array( 'tls', 'ssl', 'none' ), true ) ) {
@@ -352,10 +357,27 @@ class Unfold_Accounts {
 	}
 
 	public static function handle_verify_link() {
-		if ( empty( $_GET['unfold_verify'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification -- the token is the proof.
+		if ( empty( $_GET['unfold_verify'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification
 			return;
 		}
+		// Never mutate state on GET (prevents Office 365 Safe Links / prefetchers from consuming the token).
 		list( $uid, $token ) = array_pad( explode( '.', sanitize_text_field( wp_unslash( $_GET['unfold_verify'] ) ), 2 ), 2, '' ); // phpcs:ignore WordPress.Security.NonceVerification
+		$uid  = absint( $uid );
+		$hash = get_user_meta( $uid, 'unfold_verify_hash', true );
+		$ok   = $uid && $hash && $token && (int) get_user_meta( $uid, 'unfold_verify_expires', true ) > time() && wp_check_password( $token, $hash );
+		if ( ! $ok ) {
+			self::flash( 'login_error', __( 'That confirmation link is invalid or has expired. Sign in to get a new one.', 'unfold' ) );
+			return;
+		}
+		self::flash( 'pending_verify_link', $uid . '.' . $token );
+	}
+
+	private static function do_verify_link() {
+		if ( ! self::nonce_ok( '_unfold_verify_link', 'unfold_verify_link' ) ) {
+			self::flash( 'login_error', __( 'Your session expired. Please try opening the link again.', 'unfold' ) );
+			return;
+		}
+		list( $uid, $token ) = array_pad( explode( '.', sanitize_text_field( self::post_str( 'unfold_verify' ) ), 2 ), 2, '' );
 		$uid  = absint( $uid );
 		$hash = get_user_meta( $uid, 'unfold_verify_hash', true );
 		$ok   = $uid && $hash && $token && (int) get_user_meta( $uid, 'unfold_verify_expires', true ) > time() && wp_check_password( $token, $hash );
@@ -400,6 +422,8 @@ class Unfold_Accounts {
 			self::do_resend();
 		} elseif ( 'verify_otp' === $form ) {
 			self::do_verify_otp();
+		} elseif ( 'verify_link' === $form ) {
+			self::do_verify_link();
 		} elseif ( 'forgot' === $form ) {
 			self::do_forgot();
 		} elseif ( 'reset' === $form ) {
@@ -524,7 +548,7 @@ class Unfold_Accounts {
 			return;
 		}
 
-		$base  = sanitize_user( strtolower( strtok( $email, '@' ) ), true ) ?: 'member';
+		$base  = substr( sanitize_user( strtolower( strtok( $email, '@' ) ), true ) ?: 'member', 0, 50 );
 		$login = $base;
 		for ( $i = 2; username_exists( $login ); $i++ ) {
 			$login = $base . $i;
@@ -585,7 +609,7 @@ class Unfold_Accounts {
 			}
 		}
 		$notice = __( 'If an account matches that email, a password reset link is on its way.', 'unfold' );
-		if ( ! $sent && ! self::smtp_config()['configured'] ) {
+		if ( ! self::smtp_config()['configured'] ) {
 			$notice .= ' ' . __( '(Note: outbound SMTP is not configured on this server yet; ask the lab administrator to configure SMTP in Settings.)', 'unfold' );
 		}
 		self::flash( 'forgot_notice', $notice );
@@ -615,6 +639,8 @@ class Unfold_Accounts {
 			return;
 		}
 		reset_password( $user, $new_pass );
+		update_user_meta( $user->ID, 'unfold_email_verified', '1' );
+		self::clear_verification_meta( $user->ID );
 		wp_safe_redirect( Unfold_Portals::url( 'login', array( 'reset' => '1' ) ) );
 		exit;
 	}
@@ -659,6 +685,21 @@ class Unfold_Accounts {
 				'<a href="' . esc_url( wp_logout_url( home_url( '/' ) ) ) . '">' . esc_html__( 'Sign out', 'unfold' ) . '</a>'
 			);
 		}
+		if ( self::flash( 'pending_verify_link' ) ) {
+			$pending = (string) self::flash( 'pending_verify_link' );
+			$v_body  = '<form method="post" class="uf-form">'
+				. wp_nonce_field( 'unfold_verify_link', '_unfold_verify_link', true, false )
+				. '<input type="hidden" name="unfold_form" value="verify_link">'
+				. '<input type="hidden" name="unfold_verify" value="' . esc_attr( $pending ) . '">'
+				. '<button class="uf-btn uf-btn--block" type="submit">' . esc_html__( 'Confirm email & sign in', 'unfold' ) . '</button>'
+				. '</form>';
+			return self::card(
+				__( 'Confirm your KAU email', 'unfold' ),
+				__( 'Click below to complete email verification and sign in to your account.', 'unfold' ),
+				$v_body,
+				'<a href="' . esc_url( Unfold_Portals::url( 'login' ) ) . '">' . esc_html__( 'Back to sign in', 'unfold' ) . '</a>'
+			);
+		}
 		$action = sanitize_key( (string) ( $_GET['action'] ?? '' ) ); // phpcs:ignore WordPress.Security.NonceVerification
 		if ( 'forgot' === $action ) {
 			$f_err    = self::flash( 'forgot_error' );
@@ -679,8 +720,8 @@ class Unfold_Accounts {
 			);
 		}
 		if ( 'reset' === $action ) {
-			$r_key   = sanitize_text_field( (string) ( $_GET['key'] ?? self::post_str( 'key' ) ) ); // phpcs:ignore WordPress.Security.NonceVerification
-			$r_login = sanitize_text_field( (string) ( $_GET['login'] ?? self::post_str( 'login' ) ) ); // phpcs:ignore WordPress.Security.NonceVerification
+			$r_key   = sanitize_text_field( isset( $_GET['key'] ) && is_string( $_GET['key'] ) ? wp_unslash( $_GET['key'] ) : self::post_str( 'key' ) ); // phpcs:ignore WordPress.Security.NonceVerification,WordPress.Security.ValidatedSanitizedInput
+			$r_login = sanitize_text_field( isset( $_GET['login'] ) && is_string( $_GET['login'] ) ? wp_unslash( $_GET['login'] ) : self::post_str( 'login' ) ); // phpcs:ignore WordPress.Security.NonceVerification,WordPress.Security.ValidatedSanitizedInput
 			$r_err   = self::flash( 'reset_error' );
 			$r_body  = ( $r_err ? '<div class="uf-alert uf-alert--error" role="alert">' . esc_html( $r_err ) . '</div>' : '' )
 				. '<form method="post" class="uf-form" novalidate>'

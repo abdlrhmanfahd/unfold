@@ -1,5 +1,5 @@
 /* Project page: question + parts first; the QCar 2 opens full screen; Break-it sheet; template controls. */
-.uf-p2{--ink:#0F1720;--dim:#566270;--line:#DCE2E8;--line2:#C5CED8;--panel:#F5F7F9;--signal:#0B8A7A;--signal-fill:#12B39C;--soft:#E3F5F1;--warn:#B42318;--warn-soft:#FDECEA;
+.uf-p2{--ink:#0F1720;--dim:#566270;--line:#DCE2E8;--line2:#C5CED8;--panel:#F5F7F9;--signal:#087567;--signal-fill:#12B39C;--soft:#E3F5F1;--warn:#B54708;--danger:#B42318;--danger-soft:#FDECEA;
   font-family:Onest,system-ui,sans-serif;color:var(--ink);padding-block:2.5rem 1rem}
 .ufp-head{display:flex;flex-direction:column;align-items:flex-start;gap:.9rem;max-width:44rem}
 .ufp-q{font-size:clamp(2rem,4vw,2.8rem);line-height:1.08;margin:0;letter-spacing:-.025em;text-wrap:balance;font-weight:700}
@@ -9,7 +9,7 @@
 .ufp-result b{display:block;font-size:2.4rem;line-height:1.1;font-weight:600;color:var(--dim);letter-spacing:-.02em;font-variant-numeric:tabular-nums}
 .ufp-result em{font-style:normal;color:var(--signal);font-weight:700}
 .ufp-result small{font-size:1rem;font-weight:500}
-.ufp-result .ufp-arr{font-weight:400;color:var(--line2)}
+.ufp-result .ufp-arr{font-weight:400;color:var(--dim)}
 .ufp-result span{font-size:13px;color:var(--dim)}
 .ufp-carbtn{border:1px solid var(--ink);background:#fff;color:var(--ink);border-radius:99px;padding:.6rem 1.2rem;font:600 14px Onest,system-ui,sans-serif;cursor:pointer;display:inline-flex;align-items:center;gap:.5rem}
 .ufp-carbtn::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--signal)}
@@ -83,8 +83,8 @@ html.ufp-locked{overflow:hidden}
 .ufs-verdict b{font-size:2rem;line-height:1;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
 .ufs-verdict b small{font-size:.95rem;font-weight:500;color:var(--dim);margin-left:.15rem}
 .ufs-verdict span{font-weight:600;font-size:15px}
-.ufs-verdict.is-bad{background:var(--warn-soft)}
-.ufs-verdict.is-bad b{color:var(--warn)}
+.ufs-verdict.is-bad{background:var(--danger-soft)}
+.ufs-verdict.is-bad b{color:var(--danger)}
 .ufs-verdict.is-good b{color:var(--signal)}
 .ufs-cv{border:1px solid var(--line);border-radius:12px;padding:.6rem .7rem;position:relative}
 .ufs-cvh{display:flex;justify-content:space-between;align-items:center;gap:.5rem;flex-wrap:wrap;margin:0 .1rem .35rem}
@@ -103,7 +103,7 @@ html.ufp-locked{overflow:hidden}
 .ufp-check::before{position:absolute;left:0;font-weight:700}
 .ufp-check.is-ok{color:var(--signal)}
 .ufp-check.is-ok::before{content:"✓"}
-.ufp-check.is-bad{color:var(--warn)}
+.ufp-check.is-bad{color:var(--danger)}
 .ufp-check.is-bad::before{content:"!"}
 .ufp-details-btn{border:1px solid var(--line2);background:#fff;color:var(--ink);border-radius:99px;padding:.55rem 1.1rem;font:600 14px Onest,system-ui,sans-serif;cursor:pointer}
 .ufp-details-btn:hover{border-color:var(--signal);color:var(--signal)}

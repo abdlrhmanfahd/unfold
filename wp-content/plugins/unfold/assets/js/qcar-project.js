@@ -85,11 +85,11 @@
 		const reviewNote = p => ! P.review || ! playable( p ) ? '' : `<p class="ufp-check ${ checks[ p.id ].ok ? 'is-ok' : 'is-bad' }">${ esc( checks[ p.id ].text ) }</p><p class="ufp-check ${ p.approved ? 'is-ok' : 'is-bad' }">${ p.approved ? 'Approved by the owner.' : 'Not approved yet: tick “Simulation checked” in the form.' }${ checks[ p.id ].ok ? '' : ' Visitors won’t see it until it matches.' }</p>`;
 		const hwNames = p => p.on.map( id => HW[ id ] ? HW[ id ].name : id ).join( ' · ' );
 		const figLabel = p => { const m = p.media || []; if ( ! m.length ) return ''; const v = m.every( x => x.type === 'video' ); return ( v ? 'Video' : 'Figure' ) + ( m.length > 1 ? 's (' + m.length + ')' : '' ); };
-		let car = null, selected = null, stopSim = null, lastFocus = null;
+		let car = null, selected = null, stopSim = null, carFocus = null, simFocus = null;
 
 		// AI check of the project against the instructor's brief: the number, and what it is made of.
 		const VERDICT = { met: 'Done', partial: 'Partly', not_met: 'Not found' };
-		const briefCard = b => `<details class="ufp-brief"><summary><b>${ b.score }<small>/100</small></b><span>Match to the brief · checked by AI</span></summary>`
+		const briefCard = b => `<details class="ufp-brief"><summary><b>${ esc( b.score ) }<small>/100</small></b><span>Match to the brief · checked by AI</span></summary>`
 			+ '<ol class="ufp-brief-list">' + b.items.map( i => `<li class="is-${ esc( i.verdict ) }"><span class="ufp-verdict">${ VERDICT[ i.verdict ] || '' }</span><p>${ esc( i.text ) }</p>`
 				+ ( i.evidence ? `<p class="ufp-ev">${ esc( i.evidence ) }${ i.where ? ' <i>(' + esc( i.where ) + ')</i>' : '' }</p>` : '' ) + '</li>' ).join( '' ) + '</ol>'
 			+ ( b.briefs.length ? `<p class="ufp-brief-src">Checked against ${ b.briefs.map( esc ).join( ', ' ) }. Done = 1, partly = ½, not found = 0, by the weight the brief gives each item.</p>` : '' )
@@ -100,7 +100,7 @@
 		 * per-paper selection, AI chat redirect (Claude/ChatGPT/Perplexity/Grok/Copilot), and Copy prompt.
 		 */
 		function research( btn, box ) {
-			let papers = [], loaded = false, providerId = 'claude';
+			let papers = [], loaded = false, providerId = 'claude', searchSeq = 0, retryTimer = 0;
 			const checked = new Set();
 			const venue = w => ( w.primary_location && w.primary_location.source && w.primary_location.source.display_name ) || '';
 			const safeUrl = u => ( typeof u === 'string' && /^https?:\/\//i.test( u.trim() ) ) ? u.trim() : '#';
@@ -108,7 +108,7 @@
 			const hintText = cur => `Opens ${ cur.label } with this project and ${ checked.size } selected ${ checked.size === 1 ? 'paper' : 'papers' }, or copy the prompt for any other AI.`;
 			function copyText( text, done ) {
 				if ( navigator.clipboard && navigator.clipboard.writeText ) {
-					navigator.clipboard.writeText( text ).then( done ).catch( () => fallbackCopy( text, done ) );
+					navigator.clipboard.writeText( text ).then( () => done( true ) ).catch( () => fallbackCopy( text, done ) );
 					return;
 				}
 				fallbackCopy( text, done );
@@ -121,13 +121,14 @@
 				ta.style.opacity = '0';
 				document.body.appendChild( ta );
 				ta.select();
+				let ok = false;
 				try {
-					document.execCommand( 'copy' );
+					ok = !! document.execCommand( 'copy' );
 				} catch {
 					// Clipboard access rejected by browser policy.
 				}
 				document.body.removeChild( ta );
-				done();
+				done( ok );
 			}
 			function draw( q, note ) {
 				const cur = currentProvider();
@@ -164,8 +165,8 @@
 				}
 				if ( copyBtn ) {
 					copyBtn.addEventListener( 'click', () => {
-						copyText( prompt(), () => {
-							copyBtn.textContent = 'Copied!';
+						copyText( prompt(), ok => {
+							copyBtn.textContent = ok ? 'Copied!' : 'Copy failed';
 							setTimeout( () => { copyBtn.textContent = 'Copy prompt'; }, 2000 );
 						} );
 					} );
@@ -173,9 +174,12 @@
 			}
 			function search( q, retried ) {
 				if ( ! q ) return;
+				clearTimeout( retryTimer );
+				const seq = ++searchSeq;
 				draw( q, 'Searching…' );
 				fetchPapers( q, window.fetch )
 					.then( res => {
+						if ( seq !== searchSeq ) return;
 						papers = res.papers || [];
 						checked.clear();
 						for ( let i = 0; i < papers.length; i++ ) checked.add( i );
@@ -184,8 +188,12 @@
 						draw( q, note );
 					} )
 					.catch( e => {
+						if ( seq !== searchSeq ) return;
 						// a dropped connection or a busy moment usually clears in a second or two: try once more by itself
-						if ( ! retried ) { setTimeout( () => search( q, true ), 2000 ); return; }
+						if ( ! retried ) {
+							retryTimer = setTimeout( () => { if ( seq === searchSeq ) search( q, true ); }, 2000 );
+							return;
+						}
 						draw( q, e.status === 429 ? 'The research database is busy (too many searches from this network today). Try again later.'
 							: e.status ? 'The research database answered with an error (' + e.status + '). Try again in a minute.'
 							: 'Could not reach the research database. Check the internet connection, then press Search.' );
@@ -220,7 +228,7 @@
 		// inline symbols ($\hat{b}$); the math library may still be loading, so wait for it a little
 		( function typeset( tries ) {
 			if ( ! desc || ! desc.textContent.includes( '$' ) ) return;
-			if ( window.renderMathInElement ) window.renderMathInElement( desc, { delimiters: [ { left: '$', right: '$', display: false } ], throwOnError: false } );
+			if ( window.renderMathInElement ) window.renderMathInElement( desc, { delimiters: [ { left: '$', right: '$', display: false } ], throwOnError: false, trust: false } );
 			else if ( tries < 40 ) setTimeout( () => typeset( tries + 1 ), 150 );
 		}( 0 ) );
 
@@ -275,12 +283,15 @@
 			b.addEventListener( 'click', () => toggle( p.id ) );
 			flow.appendChild( b );
 		} );
+		const cssEsc = v => ( typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ) ? CSS.escape( v ) : String( v ).replace( /["\\]/g, '\\$&' );
 		function mark() { flow.querySelectorAll( '.ufp-chip' ).forEach( c => { const on = !! selected && c.dataset.id === selected.id; c.classList.toggle( 'is-on', on ); c.setAttribute( 'aria-pressed', on ? 'true' : 'false' ); } ); }
 		function showInfo( html ) { info.innerHTML = html; info.hidden = ! html; const b = info.querySelector( '[data-sim]' ); if ( b ) b.addEventListener( 'click', () => openSim( part( b.dataset.sim ) ) ); }
 		function toggle( id ) {
 			if ( selected && selected.id === id ) { selected = null; car.clear(); mark(); showInfo( '' ); return; }
-			const p = part( id ); selected = p; mark();
-			car.focus( p.on, flow.querySelector( `.ufp-chip[data-id="${ id }"]` ) );
+			const p = part( id );
+			if ( ! p ) return;
+			selected = p; mark();
+			car.focus( p.on, flow.querySelector( `.ufp-chip[data-id="${ cssEsc( id ) }"]` ) );
 			showInfo( `<h3>${ esc( p.name ) }</h3><p>${ esc( p.plain ) }</p>` + ( canPlay( p ) ? `<button type="button" class="ufp-break" data-sim="${ esc( p.id ) }"><span class="ufp-ic" aria-hidden="true"></span>Break it</button>` : '' ) );
 		}
 		function onPick( id ) {
@@ -290,20 +301,22 @@
 			showInfo( `<h3>${ esc( HW[ id ].name ) }</h3><p>${ esc( HW[ id ].plain ) }</p>` + ( usedHw.has( id ) ? `<p class="ufp-hw">${ esc( users.map( u => u.name ).join( ' · ' ) ) }</p>` : '<p class="ufp-hw">Not used in this project.</p>' ) );
 		}
 		function openCar( id ) {
-			lastFocus = document.activeElement;
+			if ( carSheet.hidden ) carFocus = document.activeElement;
 			carSheet.hidden = false; document.documentElement.classList.add( 'ufp-locked' );
 			if ( ! car ) car = window.UnfoldQCar.mount( stage, { used: [ ...usedHw ], onPick } );
+			else if ( car.resume ) car.resume();
 			selected = null; car.clear(); mark(); showInfo( '' );
 			if ( id ) requestAnimationFrame( () => toggle( id ) );
 			carSheet.querySelector( '.ufp-close' ).focus();
 		}
-		function closeCar() { carSheet.hidden = true; document.documentElement.classList.remove( 'ufp-locked' ); lastFocus?.focus?.(); }
+		function closeCar() { carSheet.hidden = true; if ( car && car.pause ) car.pause(); document.documentElement.classList.remove( 'ufp-locked' ); carFocus?.focus?.(); carFocus = null; }
 		carSheet.querySelector( '.ufp-close' ).addEventListener( 'click', closeCar );
 
 		/* ---------- Break it ---------- */
 		function openSim( p ) {
 			if ( ! p ) return;
-			if ( simSheet.hidden ) lastFocus = document.activeElement;
+			if ( stopSim ) { stopSim(); stopSim = null; }
+			if ( simSheet.hidden ) simFocus = document.activeElement;
 			simTitle.textContent = p.name; simSheet.hidden = false; simBody.innerHTML = '';
 			document.documentElement.classList.add( 'ufp-locked' );
 			stopSim = window.UnfoldTemplates.mount( simBody, p.template, { inputs: p.inputs, streams: p.streams } );
@@ -313,7 +326,7 @@
 		function closeSim() {
 			simSheet.hidden = true; if ( stopSim ) stopSim(); stopSim = null; simBody.innerHTML = '';
 			if ( carSheet.hidden ) document.documentElement.classList.remove( 'ufp-locked' );
-			lastFocus?.focus?.();
+			simFocus?.focus?.(); simFocus = null;
 		}
 		simSheet.querySelector( '.ufp-close' ).addEventListener( 'click', closeSim );
 		simSheet.addEventListener( 'click', e => { if ( e.target === simSheet ) closeSim(); } );

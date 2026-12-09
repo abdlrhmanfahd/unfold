@@ -46,7 +46,7 @@ class Unfold_Settings {
 		<div class="wrap">
 			<h1><?php esc_html_e( 'Unfold settings', 'unfold' ); ?></h1>
 			<?php if ( $token ) : ?>
-				<div class="notice notice-success"><p><strong><?php esc_html_e( 'New worker token — copy it now, it will not be shown again:', 'unfold' ); ?></strong><br><code style="user-select:all"><?php echo esc_html( $token ); ?></code></p></div>
+				<div class="notice notice-success"><p><strong><?php esc_html_e( 'New worker token — copy it now, it will not be shown again:', 'unfold' ); ?></strong><br><code class="unfold-token-code"><?php echo esc_html( $token ); ?></code></p></div>
 			<?php endif; ?>
 			<?php if ( is_array( $test_res ) ) : ?>
 				<div class="notice <?php echo ! empty( $test_res['ok'] ) ? 'notice-success' : 'notice-error'; ?>"><p><?php echo esc_html( $test_res['message'] ?? '' ); ?></p></div>
@@ -63,12 +63,12 @@ class Unfold_Settings {
 					<tr>
 						<th scope="row"><?php esc_html_e( 'Email / SMTP (no Brevo required)', 'unfold' ); ?></th>
 						<td>
-							<p class="description" style="margin-bottom:8px"><?php esc_html_e( 'Configure university Office 365 (smtp.office365.com:587 TLS), Gmail Workspace (smtp.gmail.com:587 TLS), or an internal lab SMTP relay so verification codes and links reach real KAU inboxes. Constants in wp-config.php override these fields.', 'unfold' ); ?></p>
+							<p class="description unfold-mb-8"><?php esc_html_e( 'Configure university Office 365 (smtp.office365.com:587 TLS), Gmail Workspace (smtp.gmail.com:587 TLS), or an internal lab SMTP relay so verification codes and links reach real KAU inboxes. Constants in wp-config.php override these fields.', 'unfold' ); ?></p>
 							<p><label><?php esc_html_e( 'SMTP Host', 'unfold' ); ?><br>
 								<input type="text" class="regular-text" name="unfold_smtp_host" placeholder="smtp.office365.com" value="<?php echo esc_attr( $smtp['host'] ); ?>" <?php disabled( defined( 'UNFOLD_SMTP_HOST' ) ); ?>></label></p>
 							<p><label><?php esc_html_e( 'Port', 'unfold' ); ?><br>
 								<input type="number" class="small-text" name="unfold_smtp_port" value="<?php echo esc_attr( (string) $smtp['port'] ); ?>" <?php disabled( defined( 'UNFOLD_SMTP_PORT' ) ); ?>></label>
-								<label style="margin-left:16px"><?php esc_html_e( 'Encryption', 'unfold' ); ?>
+								<label class="unfold-ml-16"><?php esc_html_e( 'Encryption', 'unfold' ); ?>
 								<select name="unfold_smtp_secure" <?php disabled( defined( 'UNFOLD_SMTP_SECURE' ) ); ?>>
 									<option value="tls" <?php selected( $smtp['secure'], 'tls' ); ?>>STARTTLS (587)</option>
 									<option value="ssl" <?php selected( $smtp['secure'], 'ssl' ); ?>>SSL/TLS (465)</option>
@@ -85,10 +85,10 @@ class Unfold_Settings {
 					<tr>
 						<th scope="row"><?php esc_html_e( 'Built-in AI Presets (Lab Models)', 'unfold' ); ?></th>
 						<td>
-							<p class="description" style="margin-bottom:10px"><?php esc_html_e( 'Optional ready-to-use AI models students can pick without entering their own key. API keys are encrypted at rest and never exposed in the browser.', 'unfold' ); ?></p>
+							<p class="description unfold-mb-10"><?php esc_html_e( 'Optional ready-to-use AI models students can pick without entering their own key. API keys are encrypted at rest and never exposed in the browser.', 'unfold' ); ?></p>
 							<?php foreach ( Unfold_AI::raw_presets() as $pid => $p ) : ?>
-								<div style="border:1px solid #dcdcde;border-radius:6px;padding:10px 12px;margin-bottom:10px;max-width:620px;background:#fff">
-									<p style="margin-top:0"><label><input type="checkbox" name="unfold_ai_presets[<?php echo esc_attr( $pid ); ?>][enabled]" value="1" <?php checked( ! empty( $p['enabled'] ) ); ?>> <strong><?php echo esc_html( $pid ); ?></strong></label></p>
+								<div class="unfold-preset-card">
+									<p class="unfold-mt-0"><label><input type="checkbox" name="unfold_ai_presets[<?php echo esc_attr( $pid ); ?>][enabled]" value="1" <?php checked( ! empty( $p['enabled'] ) ); ?>> <strong><?php echo esc_html( $pid ); ?></strong></label></p>
 									<p><label><?php esc_html_e( 'Display Label', 'unfold' ); ?><br>
 										<input type="text" class="regular-text" name="unfold_ai_presets[<?php echo esc_attr( $pid ); ?>][label]" value="<?php echo esc_attr( $p['label'] ); ?>"></label></p>
 									<p><label><?php esc_html_e( 'Provider', 'unfold' ); ?>
@@ -98,14 +98,24 @@ class Unfold_Settings {
 											<option value="openai_compat" <?php selected( $p['provider'], 'openai_compat' ); ?>>OpenAI-Compatible (Groq / OpenRouter)</option>
 											<option value="anthropic" <?php selected( $p['provider'], 'anthropic' ); ?>>Anthropic (Claude)</option>
 										</select></label>
-										<label style="margin-left:12px"><?php esc_html_e( 'Model', 'unfold' ); ?>
-										<input type="text" class="regular-text" style="width:220px" name="unfold_ai_presets[<?php echo esc_attr( $pid ); ?>][model]" value="<?php echo esc_attr( $p['model'] ); ?>"></label></p>
+										<label class="unfold-ml-12"><?php esc_html_e( 'Model', 'unfold' ); ?>
+										<input type="text" class="regular-text unfold-w-220" name="unfold_ai_presets[<?php echo esc_attr( $pid ); ?>][model]" value="<?php echo esc_attr( $p['model'] ); ?>"></label></p>
 									<p><label><?php esc_html_e( 'Base URL (Ollama / OpenAI-compatible)', 'unfold' ); ?><br>
 										<input type="url" class="regular-text" name="unfold_ai_presets[<?php echo esc_attr( $pid ); ?>][base_url]" placeholder="https://api.groq.com/openai/v1" value="<?php echo esc_attr( $p['base_url'] ); ?>"></label></p>
-									<p style="margin-bottom:0"><label><?php esc_html_e( 'API Key', 'unfold' ); ?><br>
+									<p class="unfold-mb-0"><label><?php esc_html_e( 'API Key', 'unfold' ); ?><br>
 										<input type="password" class="regular-text" name="unfold_ai_presets[<?php echo esc_attr( $pid ); ?>][api_key]" autocomplete="new-password" placeholder="<?php echo '' !== $p['api_key_enc'] ? esc_attr( sprintf( __( 'Saved (…%s) — leave blank to keep', 'unfold' ), $p['key_hint'] ?: '****' ) ) : esc_attr__( 'Optional for local Ollama', 'unfold' ); ?>" value=""></label>
+										<?php
+										$key_links = array(
+											'gemini'        => array( 'https://aistudio.google.com/apikey', __( 'Get free Gemini key ↗', 'unfold' ) ),
+											'openai_compat' => array( 'https://console.groq.com/keys', __( 'Get free Groq key ↗', 'unfold' ) ),
+											'anthropic'     => array( 'https://console.anthropic.com/settings/keys', __( 'Get Anthropic key ↗', 'unfold' ) ),
+										);
+										if ( isset( $key_links[ $p['provider'] ] ) ) :
+											?>
+											<a class="button button-secondary unfold-ml-10" href="<?php echo esc_url( $key_links[ $p['provider'] ][0] ); ?>" target="_blank" rel="noopener noreferrer"><?php echo esc_html( $key_links[ $p['provider'] ][1] ); ?></a>
+										<?php endif; ?>
 										<?php if ( '' !== $p['api_key_enc'] ) : ?>
-											<label style="margin-left:10px"><input type="checkbox" name="unfold_ai_presets[<?php echo esc_attr( $pid ); ?>][clear_key]" value="1"> <?php esc_html_e( 'Clear saved key', 'unfold' ); ?></label>
+											<label class="unfold-ml-10"><input type="checkbox" name="unfold_ai_presets[<?php echo esc_attr( $pid ); ?>][clear_key]" value="1"> <?php esc_html_e( 'Clear saved key', 'unfold' ); ?></label>
 										<?php endif; ?>
 									</p>
 								</div>
@@ -115,7 +125,7 @@ class Unfold_Settings {
 					<tr>
 						<th scope="row"><?php esc_html_e( 'AI extraction worker', 'unfold' ); ?></th>
 						<td><p><?php echo $hint ? esc_html( sprintf( __( 'A token ending in …%s is active.', 'unfold' ), $hint ) ) : esc_html__( 'No token yet: the worker cannot connect.', 'unfold' ); ?>
-							<?php $seen = (int) get_option( 'unfold_worker_seen', 0 ); echo ' ' . ( $seen && time() - $seen < 120 ? '<strong style="color:#067647">' . esc_html__( 'Worker is running.', 'unfold' ) . '</strong>' : esc_html( $seen ? sprintf( __( 'Worker last seen %s ago (not running).', 'unfold' ), human_time_diff( $seen ) ) : __( 'Worker has never connected.', 'unfold' ) ) ); ?></p>
+							<?php $seen = (int) get_option( 'unfold_worker_seen', 0 ); echo ' ' . ( $seen && time() - $seen < 120 ? '<strong class="unfold-txt-ok">' . esc_html__( 'Worker is running.', 'unfold' ) . '</strong>' : esc_html( $seen ? sprintf( __( 'Worker last seen %s ago (not running).', 'unfold' ), human_time_diff( $seen ) ) : __( 'Worker has never connected.', 'unfold' ) ) ); ?></p>
 							<label><input type="checkbox" name="unfold_rotate_token" value="1"> <?php echo $hint ? esc_html__( 'Generate a new token (the old one stops working)', 'unfold' ) : esc_html__( 'Generate a token', 'unfold' ); ?></label></td>
 					</tr>
 				</table>
@@ -139,11 +149,11 @@ class Unfold_Settings {
 			$world_auto   = defined( 'UNFOLD_WORLD_PYTHON' ) && defined( 'UNFOLD_WORLD_WORKER' );
 			$extract_auto = defined( 'UNFOLD_EXTRACT_PYTHON' ) && defined( 'UNFOLD_EXTRACT_WORKER' );
 			?>
-			<table class="widefat striped" style="max-width:760px">
+			<table class="widefat striped unfold-status-table">
 				<tbody>
 					<tr><th><?php esc_html_e( 'Site URL & PHP', 'unfold' ); ?></th><td><code><?php echo esc_html( home_url( '/' ) ); ?></code> · PHP <?php echo esc_html( PHP_VERSION ); ?></td></tr>
 					<tr><th><?php esc_html_e( 'Allowed Sign-up Domains', 'unfold' ); ?></th><td><code><?php echo esc_html( implode( ', ', Unfold_Accounts::allowed_domains() ) ); ?></code></td></tr>
-					<tr><th><?php esc_html_e( 'SMTP Status', 'unfold' ); ?></th><td><?php echo $smtp['configured'] ? '<span style="color:#067647">' . esc_html( sprintf( __( 'Configured (%1$s:%2$d, %3$s)', 'unfold' ), $smtp['host'], $smtp['port'], $smtp['secure'] ) ) . '</span>' : '<span style="color:#B42318">' . esc_html__( 'Not configured yet (set SMTP above so KAU verification emails send).', 'unfold' ) . '</span>'; ?></td></tr>
+					<tr><th><?php esc_html_e( 'SMTP Status', 'unfold' ); ?></th><td><?php echo $smtp['configured'] ? '<span class="unfold-txt-ok">' . esc_html( sprintf( __( 'Configured (%1$s:%2$d, %3$s)', 'unfold' ), $smtp['host'], $smtp['port'], $smtp['secure'] ) ) . '</span>' : '<span class="unfold-txt-err">' . esc_html__( 'Not configured yet (set SMTP above so KAU verification emails send).', 'unfold' ) . '</span>'; ?></td></tr>
 					<tr><th><?php esc_html_e( '3D World Worker', 'unfold' ); ?></th><td><?php echo esc_html( $world_seen ? sprintf( __( 'Last seen %s ago', 'unfold' ), human_time_diff( $world_seen ) ) : __( 'Not seen yet', 'unfold' ) ); ?> · <?php echo $world_auto ? esc_html__( 'Auto-launch configured', 'unfold' ) : esc_html__( 'Auto-launch not configured in wp-config.php', 'unfold' ); ?></td></tr>
 					<tr><th><?php esc_html_e( 'AI Extractor Worker', 'unfold' ); ?></th><td><?php echo esc_html( $extract_seen ? sprintf( __( 'Last seen %s ago', 'unfold' ), human_time_diff( $extract_seen ) ) : __( 'Not seen yet', 'unfold' ) ); ?> · <?php echo $extract_auto ? esc_html__( 'Auto-launch configured', 'unfold' ) : esc_html__( 'Auto-launch not configured in wp-config.php', 'unfold' ); ?></td></tr>
 				</tbody>
@@ -175,7 +185,8 @@ class Unfold_Settings {
 		if ( ! defined( 'UNFOLD_SMTP_PASS' ) ) {
 			$pass = is_string( $_POST['unfold_smtp_pass'] ?? null ) ? wp_unslash( $_POST['unfold_smtp_pass'] ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput
 			if ( '' !== $pass ) {
-				update_option( 'unfold_smtp_pass', $pass, false );
+				$enc_pass = Unfold_AI::encrypt_secret( $pass );
+				update_option( 'unfold_smtp_pass', '' !== $enc_pass ? $enc_pass : $pass, false );
 			}
 		}
 		if ( ! defined( 'UNFOLD_SMTP_FROM' ) ) {
@@ -189,7 +200,11 @@ class Unfold_Settings {
 			if ( ! in_array( $provider, Unfold_AI::BYOK_PROVIDERS, true ) ) {
 				$provider = $cur_p['provider'];
 			}
-			$model       = sanitize_text_field( (string) ( $in['model'] ?? '' ) );
+			$provider_changed = $provider !== $cur_p['provider'];
+			$model            = sanitize_text_field( (string) ( $in['model'] ?? '' ) );
+			if ( $provider_changed && ( '' === $model || $model === ( Unfold_AI::DEFAULT_MODELS[ $cur_p['provider'] ] ?? '' ) ) ) {
+				$model = Unfold_AI::DEFAULT_MODELS[ $provider ] ?? '';
+			}
 			$api_key_enc = $cur_p['api_key_enc'];
 			$key_hint    = $cur_p['key_hint'];
 			if ( ! empty( $in['clear_key'] ) ) {
@@ -198,7 +213,10 @@ class Unfold_Settings {
 			} elseif ( isset( $in['api_key'] ) && is_string( $in['api_key'] ) && '' !== trim( $in['api_key'] ) ) {
 				$plain       = trim( $in['api_key'] );
 				$api_key_enc = Unfold_AI::encrypt_secret( $plain );
-				$key_hint    = Unfold_AI::key_hint( $plain );
+				$key_hint    = '' !== $api_key_enc ? Unfold_AI::key_hint( $plain ) : '';
+			} elseif ( $provider_changed ) {
+				$api_key_enc = '';
+				$key_hint    = '';
 			}
 			$next_presets[ $pid ] = array(
 				'id'          => $pid,

@@ -43,7 +43,8 @@ def _rot_to_quat(R: np.ndarray):
 
 def _load_map_bin(out_dir: str):
     mb = os.path.join(out_dir, "map.bin")
-    b = open(mb, "rb").read()
+    with open(mb, "rb") as fh:
+        b = fh.read()
     n = len(b) // 8
     xyz = np.stack([np.frombuffer(b, "<i2", n, k * 2 * n) / 100.0 for k in range(3)], 1).astype(np.float64)
     refl = np.frombuffer(b, np.uint8, n, 6 * n).astype(np.float64)
@@ -52,7 +53,8 @@ def _load_map_bin(out_dir: str):
     rgb = None
     seen = None
     if os.path.isfile(rb) and os.path.getsize(rb) == 4 * n:
-        c = np.frombuffer(open(rb, "rb").read(), np.uint8)
+        with open(rb, "rb") as fh:
+            c = np.frombuffer(fh.read(), np.uint8)
         rgb = np.stack([c[:n], c[n:2 * n], c[2 * n:3 * n]], 1).astype(np.float64)
         seen = c[3 * n:].astype(np.float64)
     return xyz, refl, hits, rgb, seen
@@ -149,9 +151,14 @@ def merge_paths(out_dir: str, drives: list):
     for d_out, T_raw in drives:
         T = _T4(T_raw)
         R = T[:3, :3]
-        p = json.load(open(os.path.join(d_out, "path.json")))
+        with open(os.path.join(d_out, "path.json"), encoding="utf-8") as fh:
+            p = json.load(fh)
         mp = os.path.join(d_out, "map.json")
-        m = json.load(open(mp)) if os.path.isfile(mp) else {}
+        if os.path.isfile(mp):
+            with open(mp, encoding="utf-8") as fh:
+                m = json.load(fh)
+        else:
+            m = {}
         metas.append(m)
         if m.get("floor_z") is not None:
             floor_zs.append(float(m["floor_z"]) + float(T[2, 3]))
@@ -185,7 +192,8 @@ def merge_paths(out_dir: str, drives: list):
         if len(pt):
             t_offset += float(pt[-1])
 
-    json.dump(combined, open(os.path.join(out_dir, "path.json"), "w"), separators=(",", ":"))
+    with open(os.path.join(out_dir, "path.json"), "w", encoding="utf-8") as fh:
+        json.dump(combined, fh, separators=(",", ":"))
     all_xyz = np.vstack(drive_xyzs) if drive_xyzs else np.zeros((0, 3))
     floor_z = float(np.median(floor_zs)) if floor_zs else -0.3
     h0 = float(np.median(lidar_hs)) if lidar_hs else 0.31
@@ -290,9 +298,11 @@ def merge_plan(out_dir: str, cen: np.ndarray, hits: np.ndarray, drives: list, pa
         if not (os.path.isfile(pj) and os.path.isfile(pb)):
             continue
         T = _T4(T_raw)
-        info = json.load(open(pj))
+        with open(pj, encoding="utf-8") as fh:
+            info = json.load(fh)
         dw, dh, dc = info["W"], info["H"], info["cell"]
-        st = np.frombuffer(open(pb, "rb").read(), np.uint8, dw * dh).reshape(dh, dw)
+        with open(pb, "rb") as fh:
+            st = np.frombuffer(fh.read(), np.uint8, dw * dh).reshape(dh, dw)
         jj, ii = np.nonzero(st > 0)
         if not len(jj):
             continue
@@ -327,7 +337,7 @@ def merge_plan(out_dir: str, cen: np.ndarray, hits: np.ndarray, drives: list, pa
     state[flo] = 1
     state[occ] = 2
 
-    floor_cm = np.full((H, W), round(floor_z * 100), "<i2")
+    floor_cm = np.full((H, W), int(max(-32768, min(32767, round(floor_z * 100)))), "<i2")
     with open(os.path.join(out_dir, "plan.bin"), "wb") as fh:
         fh.write(state.tobytes())
         fh.write(floor_cm.tobytes())
@@ -338,7 +348,8 @@ def merge_plan(out_dir: str, cen: np.ndarray, hits: np.ndarray, drives: list, pa
         "lidar_height_m": round(h0, 3), "wall_h_m": 1.1,
         "counts": {"floor": int((state == 1).sum()), "wall": int((state == 2).sum())},
     }
-    json.dump(info, open(os.path.join(out_dir, "plan.json"), "w"), indent=1)
+    with open(os.path.join(out_dir, "plan.json"), "w", encoding="utf-8") as fh:
+        json.dump(info, fh, indent=1)
 
     try:
         a = np.full((H, W, 3), 250, np.uint8)
@@ -389,7 +400,8 @@ def merge_world(world_out_dir: str, drives: list, progress=None) -> dict:
     }
     if colour_meta:
         map_summary["colour"] = colour_meta
-    json.dump(map_summary, open(os.path.join(world_out_dir, "map.json"), "w"), indent=1)
+    with open(os.path.join(world_out_dir, "map.json"), "w", encoding="utf-8") as fh:
+        json.dump(map_summary, fh, indent=1)
 
     say(0.15, "merging plan")
     plan_info = merge_plan(world_out_dir, cen, hits, drives, path_info)

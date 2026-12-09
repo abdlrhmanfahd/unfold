@@ -40,15 +40,18 @@ def load_floor_z(out):
     if not os.path.isfile(mp):
         return None
     try:
-        z = json.load(open(mp)).get("floor_z")
+        with open(mp, encoding="utf-8") as fh:
+            z = json.load(fh).get("floor_z")
         return float(z) if z is not None else None
     except Exception:
         return None
 
 
 def load_plan(out):
-    info = json.load(open(os.path.join(out, "plan.json")))
-    b = open(os.path.join(out, "plan.bin"), "rb").read()
+    with open(os.path.join(out, "plan.json"), encoding="utf-8") as fh:
+        info = json.load(fh)
+    with open(os.path.join(out, "plan.bin"), "rb") as fh:
+        b = fh.read()
     W, H, c = info["W"], info["H"], info["cell"]
     st = np.frombuffer(b, np.uint8, W * H).reshape(H, W)
     jj, ii = np.nonzero(st == 2)
@@ -59,7 +62,8 @@ def load_plan(out):
 
 
 def load_map(out, vox=0.15):
-    b = open(os.path.join(out, "map.bin"), "rb").read()
+    with open(os.path.join(out, "map.bin"), "rb") as fh:
+        b = fh.read()
     n = len(b) // 8
     p = np.stack([np.frombuffer(b, "<i2", n, k * 2 * n) / 100 for k in range(3)], 1)
     return voxel(p, vox)
@@ -164,6 +168,8 @@ def link(new_out: str, refs: list, progress=None) -> dict:
     known = cKDTree(np.vstack([rw, rf]))
     rw_tree = cKDTree(rw)
 
+    with open(os.path.join(new_out, "plan.json"), encoding="utf-8") as fh:
+        cell = float(json.load(fh).get("cell", 0.08))
     best_eval = None
     for idx_c, (c_score, c_a, c_tx, c_ty) in enumerate(candidates):
         th = math.radians(c_a)
@@ -177,7 +183,7 @@ def link(new_out: str, refs: list, progress=None) -> dict:
         inside = known.query(q, distance_upper_bound=0.2)[0] < np.inf
         on_wall = rw_tree.query(q[inside], distance_upper_bound=0.2)[0] < np.inf if inside.any() else np.zeros(0, bool)
         agree = float(on_wall.mean()) if len(on_wall) else 0.0
-        shared_m = float(on_wall.sum()) * 0.08
+        shared_m = float(on_wall.sum()) * cell
         ok = agree >= MIN_AGREE and shared_m >= MIN_SHARED_M
         rank = (1 if ok else 0, round(agree * shared_m, 2), -(rms if math.isfinite(rms) else 999.0))
         if best_eval is None or rank > best_eval[0]:
@@ -207,8 +213,10 @@ def main():
     ident = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
     res = link(a.new_out, [(r, ident) for r in a.refs], progress=lambda f, s: print(f"  {s} {f * 100:.0f}%", flush=True))
     if a.truth:
-        full = json.load(open(os.path.join(a.truth, "path.json")))
-        newp = json.load(open(os.path.join(a.new_out, "path.json")))
+        with open(os.path.join(a.truth, "path.json"), encoding="utf-8") as fh:
+            full = json.load(fh)
+        with open(os.path.join(a.new_out, "path.json"), encoding="utf-8") as fh:
+            newp = json.load(fh)
         i = int(np.argmin(np.abs(np.array(full["t"]) - newp["t"][0])))
         res["truth"] = {"heading_deg": round(math.degrees(full["yaw"][i]), 2), "shift_m": [full["x"][i], full["y"][i], full["z"][i]]}
         e = np.array(res["shift_m"][:2]) - np.array(res["truth"]["shift_m"][:2])

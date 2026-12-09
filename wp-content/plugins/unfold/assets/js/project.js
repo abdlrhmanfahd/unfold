@@ -7,17 +7,42 @@
 	'use strict';
 
 	function parseCSV( text ) {
-		var rows = text.replace( /\r/g, '' ).split( '\n' ).filter( function ( l ) { return l.trim() !== ''; } );
-		var head = rows.shift().split( ',' ).map( function ( h ) { return h.trim().replace( /^"|"$/g, '' ); } );
+		var rows = [], row = [], cur = '', inQ = false;
+		var s = String( text == null ? '' : text );
+		for ( var i = 0; i < s.length; i++ ) {
+			var ch = s[ i ];
+			if ( inQ ) {
+				if ( ch === '"' ) {
+					if ( s[ i + 1 ] === '"' ) { cur += '"'; i++; }
+					else inQ = false;
+				} else {
+					cur += ch;
+				}
+			} else if ( ch === '"' ) {
+				inQ = true;
+			} else if ( ch === ',' ) {
+				row.push( cur ); cur = '';
+			} else if ( ch === '\r' ) {
+				if ( s[ i + 1 ] === '\n' ) i++;
+				row.push( cur ); rows.push( row ); row = []; cur = '';
+			} else if ( ch === '\n' ) {
+				row.push( cur ); rows.push( row ); row = []; cur = '';
+			} else {
+				cur += ch;
+			}
+		}
+		if ( cur !== '' || row.length ) { row.push( cur ); rows.push( row ); }
+		rows = rows.filter( function ( r ) { return r.some( function ( c ) { return c.trim() !== ''; } ); } );
+		if ( ! rows.length ) return { head: [], raw: [], num: [] };
+		var head = rows.shift().map( function ( h ) { return h.trim(); } );
 		var raw = head.map( function () { return []; } );
 		var num = head.map( function () { return []; } );
 		rows.forEach( function ( r ) {
-			r.split( ',' ).forEach( function ( v, i ) {
-				if ( i >= raw.length ) return;
-				var cell = v.trim().replace( /^"|"$/g, '' );
-				raw[ i ].push( cell );
-				num[ i ].push( cell === '' ? NaN : parseFloat( cell ) );
-			} );
+			for ( var j = 0; j < raw.length; j++ ) {
+				var cell = ( r[ j ] == null ? '' : r[ j ] ).trim();
+				raw[ j ].push( cell );
+				num[ j ].push( cell === '' ? NaN : Number( cell ) );
+			}
 		} );
 		return { head: head, raw: raw, num: num };
 	}
@@ -215,7 +240,7 @@
 	function openSubsystem( id ) {
 		if ( activate( id ) ) {
 			var section = document.getElementById( 'uf-subsystems' );
-			section.scrollIntoView( { behavior: 'smooth', block: 'start' } );
+			if ( section ) section.scrollIntoView( { behavior: 'smooth', block: 'start' } );
 			history.replaceState( null, '', '#sub-' + id );
 		}
 	}
@@ -234,7 +259,8 @@
 		var hid = hash.slice( 5 );
 		if ( activate( hid ) ) {
 			setTimeout( function () {
-				document.getElementById( 'sub-' + hid ).scrollIntoView( { block: 'start' } );
+				var targetEl = document.getElementById( 'sub-' + hid );
+				if ( targetEl ) targetEl.scrollIntoView( { block: 'start' } );
 			}, 50 );
 		}
 	}
@@ -302,6 +328,24 @@
 	var diagramDir = null;
 	var diagramSeq = 0;
 
+	function mountSvgSafe( container, svgMarkup ) {
+		var doc = new DOMParser().parseFromString( String( svgMarkup || '' ), 'image/svg+xml' );
+		var parsed = doc && doc.documentElement;
+		if ( ! parsed || parsed.nodeName.toLowerCase() !== 'svg' ) {
+			throw new Error( 'invalid svg' );
+		}
+		parsed.querySelectorAll( 'script' ).forEach( function ( el ) { el.remove(); } );
+		parsed.querySelectorAll( '*' ).forEach( function ( el ) {
+			Array.prototype.slice.call( el.attributes ).forEach( function ( attr ) {
+				var name = attr.name.toLowerCase(), val = String( attr.value || '' ).trim();
+				if ( name.slice( 0, 2 ) === 'on' || ( ( name === 'href' || name === 'xlink:href' ) && /^javascript:/i.test( val ) ) ) {
+					el.removeAttribute( attr.name );
+				}
+			} );
+		} );
+		container.replaceChildren( document.importNode( parsed, true ) );
+	}
+
 	function drawDiagram() {
 		if ( ! diagram || ! window.mermaid ) {
 			return;
@@ -312,7 +356,7 @@
 		} catch {
 			return;
 		}
-		if ( ! spec.nodes.length ) {
+		if ( ! spec || ! Array.isArray( spec.nodes ) || ! spec.nodes.length ) {
 			diagram.innerHTML = '';
 			return;
 		}
@@ -321,11 +365,13 @@
 			return;
 		}
 		diagramDir = dir;
-		var id = 'uf-mermaid-' + ++diagramSeq;
+		var seq = ++diagramSeq;
+		var id = 'uf-mermaid-' + seq;
 		window.mermaid
 			.render( id, buildMermaid( spec, dir ) )
 			.then( function ( out ) {
-				diagram.innerHTML = out.svg;
+				if ( seq !== diagramSeq ) return;
+				mountSvgSafe( diagram, out.svg );
 				diagram.classList.add( 'is-rendered' );
 				var svg = diagram.querySelector( 'svg' );
 				if ( svg ) {
@@ -354,6 +400,8 @@
 				} );
 			} )
 			.catch( function () {
+				if ( seq !== diagramSeq ) return;
+				diagramDir = null;
 				diagram.innerHTML = '<p class="uf-empty">The diagram could not be drawn. See “Connections as text” below.</p>';
 			} );
 	}

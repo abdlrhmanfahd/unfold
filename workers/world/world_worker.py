@@ -16,6 +16,7 @@ will work the same way.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import shutil
@@ -24,6 +25,7 @@ import tempfile
 import time
 import traceback
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 
@@ -40,6 +42,9 @@ POLL_S = 5
 
 class Site:
     def __init__(self, base: str, token: str):
+        parsed = urllib.parse.urlsplit(base)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise ValueError(f"unsupported site URL: {base!r}")
         self.base, self.token = base.rstrip("/"), token
 
     def call(self, method: str, path: str, body: dict | None = None):
@@ -54,30 +59,70 @@ class Site:
             return json.loads(raw) if raw else None
 
 
+def _clear_dir(path: str) -> None:
+    if not os.path.isdir(path):
+        return
+    for name in os.listdir(path):
+        full = os.path.join(path, name)
+        if os.path.isdir(full) and not os.path.islink(full):
+            shutil.rmtree(full)
+        else:
+            os.remove(full)
+
+
 def extract_session(zip_path: str, folder: str, dest: str) -> str:
     """Copy <folder>/bag/*, calib/*, notes.txt out of the ZIP; returns the local session folder."""
+    MAX_FILES = 10000
+    MAX_BYTES = 8 * 1024 * 1024 * 1024  # 8 GiB cap against zip bombs
     prefix = (folder.strip("/") + "/") if folder else ""
+    dest_real = os.path.realpath(dest)
+    files = 0
+    total_bytes = 0
     with zipfile.ZipFile(zip_path) as z:
         for info in z.infolist():
+            if "\0" in info.filename:
+                continue
+            # Reject POSIX symlinks inside archives.
+            if (info.external_attr >> 16) & 0o170000 == 0o120000:
+                continue
             name = info.filename.replace("\\", "/")
             if not name.startswith(prefix) or info.is_dir():
                 continue
             rel = name[len(prefix):]
             if not (rel.startswith("bag/") or rel.startswith("calib/") or rel == "notes.txt"):
                 continue
-            if ".." in rel.split("/"):
+            if rel.startswith("/") or ":" in rel:
                 continue
-            out = os.path.join(dest, *rel.split("/"))
+            parts = [p for p in rel.split("/") if p]
+            if not parts or any(p in (".", "..") for p in parts):
+                continue
+            out = os.path.realpath(os.path.join(dest_real, *parts))
+            try:
+                common = os.path.commonpath([dest_real, out])
+            except ValueError:
+                continue
+            if common != dest_real or out == dest_real:
+                continue
+            files += 1
+            if files > MAX_FILES:
+                raise RuntimeError("Recording archive has too many entries")
             os.makedirs(os.path.dirname(out), exist_ok=True)
             with z.open(info) as src, open(out, "wb") as dst:
-                shutil.copyfileobj(src, dst, 16 * 1024 * 1024)
-    if not os.path.isfile(os.path.join(dest, "bag", "bag_0.db3")):
+                while True:
+                    chunk = src.read(4 * 1024 * 1024)
+                    if not chunk:
+                        break
+                    total_bytes += len(chunk)
+                    if total_bytes > MAX_BYTES:
+                        raise RuntimeError("Recording archive exceeds uncompressed size limit")
+                    dst.write(chunk)
+    if not os.path.isfile(os.path.join(dest_real, "bag", "bag_0.db3")):
         raise RuntimeError("bag/bag_0.db3 is missing in that recording")
-    return dest
+    return dest_real
 
 
 def handle_merge(site: Site, job: dict) -> None:
-    wid, jid = job["world_id"], job["job_id"]
+    wid, jid, jsec = job["world_id"], job["job_id"], job.get("job_secret", "")
     world_out = job["world_out_dir"]
     drives = job.get("drives", [])
     print(f"world {wid}: merging {len(drives)} recordings", flush=True)
@@ -99,8 +144,12 @@ def handle_merge(site: Site, job: dict) -> None:
                 T, pl = res["T"], res["placement"]
         if pl in ("origin", "matched", "manual"):
             placed.append((d_out, T))
-    merged = merge_world(world_out, placed) if len(placed) >= 2 else None
-    site.call("POST", f"/worker/worlds/{wid}/merged", {"job_id": jid, "merged": merged, "updates": updates})
+    if len(placed) >= 2:
+        merged = merge_world(world_out, placed)
+    else:
+        _clear_dir(world_out)
+        merged = None
+    site.call("POST", f"/worker/worlds/{wid}/merged", {"job_id": jid, "job_secret": jsec, "merged": merged, "updates": updates})
     print(f"world {wid}: merged ({len(placed)} recordings)", flush=True)
 
 
@@ -108,15 +157,15 @@ def handle(site: Site, job: dict) -> None:
     if job.get("type") == "merge":
         handle_merge(site, job)
         return
-    did, jid = job["drive_id"], job["job_id"]
+    did, jid, jsec = job["drive_id"], job["job_id"], job.get("job_secret", "")
     last = [0.0]
 
     def progress(pct: float, stage: str, force: bool = False):
         if force or time.time() - last[0] > 3:
             last[0] = time.time()
             try:
-                site.call("POST", f"/worker/drives/{did}/progress", {"job_id": jid, "pct": round(pct), "stage": stage})
-            except urllib.error.URLError:
+                site.call("POST", f"/worker/drives/{did}/progress", {"job_id": jid, "job_secret": jsec, "pct": round(pct), "stage": stage})
+            except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException):
                 pass
 
     print(f"recording {did} ({job['name']}): start", flush=True)
@@ -124,8 +173,7 @@ def handle(site: Site, job: dict) -> None:
     if not zip_path or not os.path.isfile(zip_path):
         raise RuntimeError("The worker cannot read the uploaded file. Run it on the same computer as the site.")
     out = job["out_dir"]
-    for f in os.listdir(out) if os.path.isdir(out) else []:
-        os.remove(os.path.join(out, f))
+    _clear_dir(out)
     os.makedirs(out, exist_ok=True)
     tmp = tempfile.mkdtemp(prefix="unfold-drive-")
     try:
@@ -177,7 +225,7 @@ def handle(site: Site, job: dict) -> None:
         progress(99, "placing", True)
         keep = ("session", "scans", "frames", "lidar_height_m", "link", "colour", "map_points", "path_length_m", "duration_s", "floor_z", "tilt_deg", "roll_deg", "icp_rms_cm", "run_s", "extent_m", "mesh")
         site.call("POST", f"/worker/drives/{did}/result", {
-            "job_id": jid, "summary": {k: summary.get(k) for k in keep},
+            "job_id": jid, "job_secret": jsec, "summary": {k: summary.get(k) for k in keep},
             "T": T, "placement": placement, "merged": merged})
         print(f"recording {did}: ready ({summary['map_points']} map points, {summary['path_length_m']} m)", flush=True)
     finally:
@@ -207,15 +255,20 @@ def main() -> None:
     if a.job:
         with open(a.job, encoding="utf-8") as fh:
             job = json.load(fh)
-        site = Site(job["site"], "")
+        token = os.environ.get("UNFOLD_WORKER_TOKEN") or read_token_file() or ""
+        site = Site(job["site"], token)
+        jsec = job.get("job_secret", "")
         try:
             handle(site, job)
         except Exception as e:
             traceback.print_exc()
-            if job.get("type") == "merge":
-                site.call("POST", f"/worker/worlds/{job['world_id']}/merged", {"job_id": job["job_id"], "error": str(e)[:400]})
-            else:
-                site.call("POST", f"/worker/drives/{job['drive_id']}/result", {"job_id": job["job_id"], "error": str(e)[:400]})
+            try:
+                if job.get("type") == "merge":
+                    site.call("POST", f"/worker/worlds/{job['world_id']}/merged", {"job_id": job["job_id"], "job_secret": jsec, "error": str(e)[:400]})
+                else:
+                    site.call("POST", f"/worker/drives/{job['drive_id']}/result", {"job_id": job["job_id"], "job_secret": jsec, "error": str(e)[:400]})
+            except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException):
+                pass
         return
     token = os.environ.get("UNFOLD_WORKER_TOKEN") or read_token_file() or ""
     site = Site(os.environ.get("UNFOLD_SITE", "http://localhost:8881"), token)
@@ -230,24 +283,25 @@ def main() -> None:
         except urllib.error.HTTPError as e:
             sys.exit(f"The site refused the worker ({e.code}). Check UNFOLD_WORKER_TOKEN.") if e.code in (401, 403) else print("site error", e.code)
             job = None
-        except urllib.error.URLError as e:
-            print("site not reachable:", e.reason, flush=True)
+        except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException, json.JSONDecodeError) as e:
+            print("site not reachable:", e, flush=True)
             job = None
             delay = min(30, delay * 2)
         except KeyboardInterrupt:
             print("3D world worker stopped.", flush=True)
             return
         if job:
+            jsec = job.get("job_secret", "")
             try:
                 handle(site, job)
             except Exception as e:  # report and keep going
                 traceback.print_exc()
                 try:
                     if job.get("type") == "merge":
-                        site.call("POST", f"/worker/worlds/{job['world_id']}/merged", {"job_id": job["job_id"], "error": str(e)[:400]})
+                        site.call("POST", f"/worker/worlds/{job['world_id']}/merged", {"job_id": job["job_id"], "job_secret": jsec, "error": str(e)[:400]})
                     else:
-                        site.call("POST", f"/worker/drives/{job['drive_id']}/result", {"job_id": job["job_id"], "error": str(e)[:400]})
-                except urllib.error.URLError:
+                        site.call("POST", f"/worker/drives/{job['drive_id']}/result", {"job_id": job["job_id"], "job_secret": jsec, "error": str(e)[:400]})
+                except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException):
                     pass
             if a.once:
                 return

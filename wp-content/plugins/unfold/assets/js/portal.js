@@ -77,18 +77,44 @@
 		var activeVal = 'byok';
 		if ( u.mode === 'preset' && presets.some( function ( p ) { return p.id === u.preset_id; } ) ) activeVal = 'preset:' + u.preset_id;
 
+		var FREE_API_PROFILES = [
+			{ id: 'gemini', label: 'Gemini (Free)', provider: 'gemini', base_url: '', keyUrl: 'https://aistudio.google.com/apikey', keyLabel: 'Get Free Gemini API Key ↗', models: [ 'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.1-pro', 'gemini-3.1-flash', 'gemini-3.1-flash-lite' ] },
+			{ id: 'groq', label: 'Groq (Free)', provider: 'openai_compat', base_url: 'https://api.groq.com/openai/v1', keyUrl: 'https://console.groq.com/keys', keyLabel: 'Get Free Groq API Key ↗', models: [ 'llama-3.3-70b-versatile', 'llama-3.1-8b-instant', 'meta-llama/llama-4-scout-17b-16e-instruct', 'qwen/qwen3-32b' ] },
+			{ id: 'openrouter', label: 'OpenRouter (Free)', provider: 'openai_compat', base_url: 'https://openrouter.ai/api/v1', keyUrl: 'https://openrouter.ai/keys', keyLabel: 'Get Free OpenRouter Key ↗', models: [ 'openrouter/free', 'meta-llama/llama-3.3-70b-instruct:free', 'qwen/qwen3-235b-a22b:free', 'google/gemma-4-27b-it:free' ] },
+			{ id: 'cerebras', label: 'Cerebras (Free)', provider: 'openai_compat', base_url: 'https://api.cerebras.ai/v1', keyUrl: 'https://cloud.cerebras.ai/', keyLabel: 'Get Free Cerebras Key ↗', models: [ 'llama-3.3-70b', 'qwen-3-32b' ] },
+			{ id: 'mistral', label: 'Mistral (Free)', provider: 'openai_compat', base_url: 'https://api.mistral.ai/v1', keyUrl: 'https://console.mistral.ai/api-keys', keyLabel: 'Get Free Mistral Key ↗', models: [ 'mistral-small-latest', 'codestral-latest' ] },
+		];
+		function resolveKeyTarget( provider, rawUrl ) {
+			if ( provider === 'gemini' ) return FREE_API_PROFILES[ 0 ];
+			if ( provider === 'anthropic' ) return { id: 'anthropic', keyUrl: 'https://console.anthropic.com/settings/keys', keyLabel: 'Get Anthropic API Key ↗' };
+			if ( provider === 'ollama' ) return { id: 'ollama', keyUrl: 'https://ollama.com/download', keyLabel: 'Install Ollama (Free Local) ↗' };
+			var low = String( rawUrl || '' ).toLowerCase();
+			if ( low.indexOf( 'openrouter.ai' ) !== -1 ) return FREE_API_PROFILES[ 2 ];
+			if ( low.indexOf( 'cerebras.ai' ) !== -1 ) return FREE_API_PROFILES[ 3 ];
+			if ( low.indexOf( 'mistral.ai' ) !== -1 ) return FREE_API_PROFILES[ 4 ];
+			if ( low.indexOf( 'api.openai.com' ) !== -1 ) return { id: 'openai', keyUrl: 'https://platform.openai.com/api-keys', keyLabel: 'Get OpenAI API Key ↗' };
+			return FREE_API_PROFILES[ 1 ];
+		}
+
 		var radios = presets.length ? presets.map( function ( p ) {
 			return '<label class="uf-ai-opt"><input type="radio" name="uf_ai_mode" value="' + esc( 'preset:' + p.id ) + '"' + ( activeVal === 'preset:' + p.id ? ' checked' : '' ) + '>'
 				+ '<span><strong>' + esc( p.label ) + '</strong><small>' + esc( p.provider + ' · ' + p.model ) + '</small></span></label>';
 		} ).join( '' )
 		+ '<label class="uf-ai-opt"><input type="radio" name="uf_ai_mode" value="byok"' + ( activeVal === 'byok' ? ' checked' : '' ) + '>'
-			+ '<span><strong>Google Gemini (Free API Key) / My Own Key</strong><small>Paste a free Gemini AI Studio key (recommended) or another cloud key — report extraction &amp; cover images use the model you choose.</small></span></label>' : '';
+			+ '<span><strong>Free APIs &amp; My Own Key</strong><small>Pick a free cloud API (Gemini, Groq, OpenRouter, Cerebras, Mistral) — grab a key in one click and paste it below.</small></span></label>' : '';
 
 		var prov = u.provider || 'gemini';
 		var initModel = u.model || defs[ prov ] || '';
-		host.innerHTML = '<p class="uf-ai-title">AI Model &amp; Free Gemini API Key</p>'
+		var initTarget = resolveKeyTarget( prov, u.base_url || '' );
+		host.innerHTML = '<p class="uf-ai-title">AI Model &amp; Free APIs</p>'
 			+ '<div class="uf-ai-modes"' + ( presets.length ? '' : ' hidden' ) + '>' + radios + '</div>'
 			+ '<div class="uf-ai-byok" data-uf-ai-byok' + ( activeVal === 'byok' ? '' : ' hidden' ) + '>'
+			+ '<div class="uf-free-apis" role="group" aria-label="Free API quick-pick">'
+				+ '<span class="uf-free-apis-lbl">Free APIs:</span>'
+				+ FREE_API_PROFILES.map( function ( fp ) {
+					return '<button type="button" class="uf-free-chip' + ( fp.id === initTarget.id ? ' is-active' : '' ) + '" data-uf-free-api="' + esc( fp.id ) + '">' + esc( fp.label ) + '</button>';
+				} ).join( '' )
+			+ '</div>'
 			+ '<div class="uf-gemini-guide" data-uf-gemini-guide' + ( prov === 'gemini' ? '' : ' hidden' ) + '>'
 				+ '<div class="uf-gemini-head">'
 					+ '<span class="uf-gemini-badge">Google Gemini · Free API Key</span>'
@@ -97,7 +123,7 @@
 				+ '<ol class="uf-gemini-steps">'
 					+ '<li><span class="uf-gemini-num">1</span><span>Open Google AI Studio via the button above and sign in with Google.</span></li>'
 					+ '<li><span class="uf-gemini-num">2</span><span>Click <strong>Create API key</strong>, copy your <code>AIza…</code> key, and paste it below.</span></li>'
-					+ '<li><span class="uf-gemini-num">3</span><span>Pick your Gemini model (used for extraction &amp; cover images) and save.</span></li>'
+					+ '<li><span class="uf-gemini-num">3</span><span>Pick a 3.1+ or Gemini 4 model and save (cover illustrations use Gemini 3.1 Image automatically).</span></li>'
 				+ '</ol>'
 			+ '</div>'
 			+ '<div class="uf-gemini-guide" data-uf-groq-guide' + ( prov === 'openai_compat' ? '' : ' hidden' ) + '>'
@@ -114,16 +140,18 @@
 			+ '<div class="uf-field-row">'
 			+ '<label class="uf-field"><span>Provider</span><select data-uf-ai-provider>'
 				+ '<option value="gemini"' + ( prov === 'gemini' ? ' selected' : '' ) + '>Google Gemini (AI Studio Free — Primary)</option>'
-				+ '<option value="openai_compat"' + ( prov === 'openai_compat' ? ' selected' : '' ) + '>Groq (Free &amp; Fast API Key) / OpenAI-Compatible</option>'
+				+ '<option value="openai_compat"' + ( prov === 'openai_compat' ? ' selected' : '' ) + '>OpenAI-Compatible (Groq Free / OpenRouter / Cerebras / Mistral)</option>'
 				+ '<option value="anthropic"' + ( prov === 'anthropic' ? ' selected' : '' ) + '>Anthropic (Claude)</option>'
 				+ '<option value="ollama"' + ( prov === 'ollama' ? ' selected' : '' ) + '>Ollama (Local Server)</option>'
 			+ '</select></label>'
 			+ '<label class="uf-field"><span>Model</span><select data-uf-ai-model-select></select>'
 			+ '<input type="text" data-uf-ai-model-custom placeholder="Enter custom model ID" value="" hidden></label>'
 			+ '</div>'
-			+ '<label class="uf-field"><span>API Key <small>(paste your key to auto-detect provider &amp; load models)</small></span>'
-			+ '<input type="password" autocomplete="new-password" data-uf-ai-key placeholder="' + esc( u.has_key ? 'Saved (…' + ( u.key_hint || '****' ) + ') — leave blank to keep' : 'Paste your Gemini (AIza…) or Groq (gsk_…) key' ) + '" value="">'
-			+ '<span class="uf-ai-status" data-uf-ai-status' + ( u.has_key ? '' : ' hidden' ) + '>Saved on your account (…' + esc( u.key_hint || '****' ) + ')</span></label>'
+			+ '<div class="uf-field">'
+			+ '<div class="uf-key-head"><label for="uf-ai-key-input"><span>API Key <small>(paste your key to auto-detect &amp; load models)</small></span></label>'
+			+ '<a class="uf-api-key-btn" data-uf-api-key-link href="' + esc( initTarget.keyUrl ) + '" target="_blank" rel="noopener noreferrer">' + esc( initTarget.keyLabel ) + '</a></div>'
+			+ '<input id="uf-ai-key-input" type="password" autocomplete="new-password" data-uf-ai-key placeholder="' + esc( u.has_key ? 'Saved (…' + ( u.key_hint || '****' ) + ') — leave blank to keep' : 'Paste your Gemini (AIza…), Groq (gsk_…), OpenRouter (sk-or-…) or provider key' ) + '" value="">'
+			+ '<span class="uf-ai-status" data-uf-ai-status' + ( u.has_key ? '' : ' hidden' ) + '>Saved on your account (…' + esc( u.key_hint || '****' ) + ')</span></div>'
 			+ '<label class="uf-field" data-uf-ai-url-row' + ( prov === 'openai_compat' || prov === 'ollama' ? '' : ' hidden' ) + '><span>Base URL</span><input type="url" data-uf-ai-url placeholder="https://api.groq.com/openai/v1" value="' + esc( u.base_url || '' ) + '"></label>'
 			+ '<p class="uf-ai-img-note" data-uf-ai-img-note></p>'
 			+ '<div class="uf-actions" style="margin-top:0!important">'
@@ -137,6 +165,7 @@
 		var byokBox = host.querySelector( '[data-uf-ai-byok]' ),
 			geminiGuide = host.querySelector( '[data-uf-gemini-guide]' ),
 			groqGuide = host.querySelector( '[data-uf-groq-guide]' ),
+			keyLinkEl = host.querySelector( '[data-uf-api-key-link]' ),
 			imgNote = host.querySelector( '[data-uf-ai-img-note]' ),
 			provEl = host.querySelector( '[data-uf-ai-provider]' ),
 			modelSel = host.querySelector( '[data-uf-ai-model-select]' ),
@@ -147,7 +176,7 @@
 			statusEl = host.querySelector( '[data-uf-ai-status]' ),
 			clearBtn = host.querySelector( '[data-uf-ai-clear]' ),
 			msgEl = host.querySelector( '[data-uf-ai-msg]' );
-		var fetchT = null;
+		var fetchT = null, fetchSeq = 0;
 
 		function populateModels( list, desired ) {
 			var items = ( list && list.length ) ? list.slice() : ( curated[ provEl.value ] || [] ).slice();
@@ -174,15 +203,25 @@
 
 		function syncProviderUI( nextProv ) {
 			if ( geminiGuide ) geminiGuide.hidden = nextProv !== 'gemini';
-			if ( groqGuide ) groqGuide.hidden = nextProv !== 'openai_compat';
-			if ( imgNote ) {
-				imgNote.textContent = nextProv === 'gemini'
-					? 'Cover illustrations are generated with the same Gemini model and key you pick above.'
-					: 'Cover illustrations use your selected provider/model setup above.';
-			}
 			urlRow.hidden = nextProv !== 'openai_compat' && nextProv !== 'ollama';
 			if ( nextProv === 'openai_compat' && ( ! urlEl.value.trim() || urlEl.value.indexOf( '11434' ) !== -1 ) ) urlEl.value = 'https://api.groq.com/openai/v1';
-			if ( nextProv === 'ollama' && ( ! urlEl.value.trim() || urlEl.value.indexOf( 'groq.com' ) !== -1 ) ) urlEl.value = 'http://127.0.0.1:11434';
+			if ( nextProv === 'ollama' && ( ! urlEl.value.trim() || urlEl.value.indexOf( '11434' ) === -1 ) ) urlEl.value = 'http://127.0.0.1:11434';
+			var tgt = resolveKeyTarget( nextProv, urlEl.value );
+			if ( groqGuide ) groqGuide.hidden = ! ( nextProv === 'openai_compat' && tgt.id === 'groq' );
+			if ( imgNote ) {
+				imgNote.textContent = nextProv === 'gemini'
+					? 'Cover illustrations are generated automatically with Gemini 3.1 Image.'
+					: ( nextProv === 'ollama'
+						? 'Local Ollama stays offline by default during report extraction.'
+						: 'Cover illustrations use GPT-Image (OpenAI) or free FLUX / GPT-Image fallback.' );
+			}
+			if ( keyLinkEl ) {
+				keyLinkEl.href = tgt.keyUrl;
+				keyLinkEl.textContent = tgt.keyLabel;
+			}
+			host.querySelectorAll( '[data-uf-free-api]' ).forEach( function ( chip ) {
+				chip.classList.toggle( 'is-active', chip.getAttribute( 'data-uf-free-api' ) === tgt.id );
+			} );
 		}
 
 		function detectFromKey( rawKey ) {
@@ -190,19 +229,22 @@
 			if ( ! k ) return null;
 			if ( k.indexOf( 'AIza' ) === 0 ) return { provider: 'gemini', label: 'Google Gemini', base_url: '', model: defs.gemini || 'gemini-4-hydrogen' };
 			if ( k.indexOf( 'gsk_' ) === 0 ) return { provider: 'openai_compat', label: 'Groq', base_url: 'https://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile' };
-			if ( k.indexOf( 'sk-or-' ) === 0 ) return { provider: 'openai_compat', label: 'OpenRouter', base_url: 'https://openrouter.ai/api/v1', model: 'google/gemini-2.0-flash-exp:free' };
+			if ( k.indexOf( 'sk-or-' ) === 0 ) return { provider: 'openai_compat', label: 'OpenRouter', base_url: 'https://openrouter.ai/api/v1', model: 'openrouter/free' };
+			if ( k.indexOf( 'csk-' ) === 0 ) return { provider: 'openai_compat', label: 'Cerebras', base_url: 'https://api.cerebras.ai/v1', model: 'llama-3.3-70b' };
 			if ( k.indexOf( 'sk-ant-' ) === 0 ) return { provider: 'anthropic', label: 'Anthropic', base_url: '', model: 'claude-sonnet-4-6' };
-			if ( k.indexOf( 'sk-' ) === 0 && k.length >= 20 ) return { provider: 'openai_compat', label: 'OpenAI', base_url: 'https://api.openai.com/v1', model: 'gpt-4o-mini' };
+			if ( k.indexOf( 'sk-' ) === 0 && k.length >= 20 ) return { provider: 'openai_compat', label: 'OpenAI', base_url: 'https://api.openai.com/v1', model: 'gpt-4.1-mini' };
 			return null;
 		}
 
 		function loadAvailableModels( preferred, detectedLabel ) {
+			var seq = ++fetchSeq, reqProv = provEl.value;
 			msgEl.textContent = detectedLabel ? ( 'Detected ' + detectedLabel + ' key — loading available models…' ) : 'Loading models…';
 			doApi( 'POST', '/me/ai/models', {
-				provider: provEl.value,
+				provider: reqProv,
 				base_url: urlEl.value.trim(),
 				api_key: keyEl.value.trim(),
 			} ).then( function ( res ) {
+				if ( seq !== fetchSeq || provEl.value !== reqProv ) return;
 				var models = ( res && res.models ) || [];
 				populateModels( models, preferred || ( models[ 0 ] || '' ) );
 				if ( res && res.live ) {
@@ -213,7 +255,8 @@
 					msgEl.textContent = ( res && res.error ) ? ( 'Using default models (' + res.error + ').' ) : '';
 				}
 			} ).catch( function () {
-				populateModels( curated[ provEl.value ] || [], preferred );
+				if ( seq !== fetchSeq || provEl.value !== reqProv ) return;
+				populateModels( curated[ reqProv ] || [], preferred );
 				msgEl.textContent = detectedLabel ? ( 'Detected ' + detectedLabel + '.' ) : '';
 			} );
 		}
@@ -254,7 +297,7 @@
 			r.addEventListener( 'change', function () {
 				var v = selected();
 				byokBox.hidden = v !== 'byok';
-				doApi( 'PUT', '/me/ai', payload( false ) ).then( applyUserState ).catch( function () {} );
+				doApi( 'PUT', '/me/ai', payload( false ) ).then( applyUserState ).catch( function ( e ) { msgEl.textContent = e.message; } );
 			} );
 		} );
 
@@ -262,7 +305,26 @@
 			var next = provEl.value;
 			syncProviderUI( next );
 			populateModels( curated[ next ] || [], defs[ next ] || '' );
-			if ( keyEl.value.trim() || ( aiCfg.user && aiCfg.user.has_key ) || next === 'ollama' ) loadAvailableModels( defs[ next ] || '', '' );
+			if ( keyEl.value.trim() || ( aiCfg.user && aiCfg.user.has_key && aiCfg.user.provider === next ) || next === 'ollama' ) loadAvailableModels( defs[ next ] || '', '' );
+		} );
+
+		if ( urlEl ) {
+			urlEl.addEventListener( 'input', function () {
+				syncProviderUI( provEl.value );
+			} );
+		}
+
+		host.querySelectorAll( '[data-uf-free-api]' ).forEach( function ( chip ) {
+			chip.addEventListener( 'click', function () {
+				var id = chip.getAttribute( 'data-uf-free-api' );
+				var prof = FREE_API_PROFILES.find( function ( x ) { return x.id === id; } );
+				if ( ! prof ) return;
+				provEl.value = prof.provider;
+				urlEl.value = prof.base_url;
+				syncProviderUI( prof.provider );
+				populateModels( prof.models, prof.models[ 0 ] );
+				msgEl.textContent = prof.label + ' selected — click "' + prof.keyLabel + '" to grab a key.';
+			} );
 		} );
 
 		modelSel.addEventListener( 'change', function () {
@@ -314,9 +376,10 @@
 			hasCredentials: function () {
 				var p = payload( false );
 				if ( p.mode === 'preset' || p.provider === 'ollama' ) return true;
-				return !! ( keyEl.value.trim() || ( aiCfg.user && aiCfg.user.has_key ) );
+				return !! ( keyEl.value.trim() || ( aiCfg.user && aiCfg.user.has_key && aiCfg.user.provider === p.provider ) );
 			},
 			focusKey: function () { keyEl.focus(); },
+			setError: function ( text ) { msgEl.textContent = text || ''; },
 		};
 	}
 	window.UnfoldPortalHelpers.mountAi = mountAi;
@@ -339,6 +402,9 @@
 				}
 				var blob = file.slice( offset, Math.min( file.size, offset + size ) );
 				return api( 'PUT', '/uploads/' + s.upload_id + '?offset=' + offset, blob, true ).then( function ( r ) {
+					if ( ! r || typeof r.received !== 'number' || r.received <= offset ) {
+						throw new Error( 'Upload stalled.' );
+					}
 					offset = r.received;
 					var secs = ( Date.now() - t0 ) / 1000, rate = offset / Math.max( secs, 0.1 );
 					ui.progress( offset / file.size, mb( offset ) + ' of ' + mb( file.size ) + ( offset < file.size ? ' · about ' + Math.ceil( ( file.size - offset ) / rate ) + ' s left' : ' · checking the archive…' ) );
@@ -392,9 +458,19 @@
 	var ws = document.getElementById( 'uf-workspace' );
 	if ( ! ws || ! C.project ) return;
 
-	var P = null, form = null, dirty = false, dirtyWhileSaving = false, saving = null, pollT = null, saveT = null;
+	var P = null, form = null, dirty = false, dirtyWhileSaving = false, saving = null, pollT = null, saveT = null, tickT = null;
 
 	function load() { return api( 'GET', '/projects/' + C.project ).then( function ( p ) { P = p; render(); } ); }
+	function schedulePoll( ms ) {
+		clearTimeout( pollT );
+		pollT = setTimeout( function () {
+			load().catch( function () {
+				var meta = ws.querySelector( '.uf-extract-meta' );
+				if ( meta ) meta.textContent = 'Connection interrupted — retrying…';
+				schedulePoll( 8000 );
+			} );
+		}, ms );
+	}
 
 	// "1:42 so far · usually about 4 min" — the reader is one AI request, so there is no true
 	// percentage; the typical time comes from earlier projects read on this site (none: not shown).
@@ -403,22 +479,21 @@
 		if ( typical ) t += el < typical ? ' · usually about ' + Math.max( 1, Math.round( typical / 60 ) ) + ' min' : ' · taking longer than usual';
 		return t;
 	}
-	setInterval( function () {
-		var n = document.querySelector( '[data-uf-since]' );
-		if ( n ) n.textContent = readTiming( +n.dataset.ufSince, +n.dataset.ufTypical );
-	}, 1000 );
 
 	function render() {
 		clearTimeout( pollT );
+		clearInterval( tickT );
+		tickT = null;
 		var s = P.state, direct = !! P.direct_publish, html = stepper( s, direct );
-		var totals = P.manifest.totals || {}, filesLine = P.zip ? '<p class="uf-muted">' + esc( P.zip ) + ' · ' + P.manifest.count + ' files (' + Object.keys( totals ).map( function ( k ) { return totals[ k ] + ' ' + k; } ).join( ', ' ) + ')</p>' : '';
+		var manifest = ( P.manifest && typeof P.manifest === 'object' ) ? P.manifest : {};
+		var totals = manifest.totals || {}, filesLine = P.zip ? '<p class="uf-muted">' + esc( P.zip ) + ' · ' + ( manifest.count || 0 ) + ' files (' + Object.keys( totals ).map( function ( k ) { return ( totals[ k ] || 0 ) + ' ' + esc( k ); } ).join( ', ' ) + ')</p>' : '';
 
 		if ( s === 'queued' || s === 'extracting' ) {
 			if ( s === 'queued' && ! P.worker_online ) {
 				html += '<div class="uf-state-card"><div><h2 class="uf-h3">Uploaded — waiting for the AI reader</h2>'
 					+ '<p>Your files are saved. The AI reader that fills in the form is not running right now, so nothing is happening yet. It will start on its own as soon as the site administrator turns it on; you can leave this page.</p>'
 					+ filesLine + '</div></div>';
-				pollT = setTimeout( load, 15000 );
+				schedulePoll( 15000 );
 				ws.innerHTML = html;
 				return;
 			}
@@ -435,14 +510,20 @@
 				+ ( s === 'extracting' && P.job && P.job.claimed_at ? '<p class="uf-muted" data-uf-since="' + ( P.job.claimed_at - ( P.now - Date.now() / 1000 ) ) + '" data-uf-typical="' + ( P.typical_s || 0 ) + '">' + readTiming( P.job.claimed_at - ( P.now - Date.now() / 1000 ), P.typical_s ) + '</p>' : '' )
 				+ '<p class="uf-muted">You can leave this page.</p>'
 				+ filesLine + '</div></div>';
-			pollT = setTimeout( load, s === 'extracting' ? 2000 : 5000 );
+			schedulePoll( s === 'extracting' ? 2000 : 5000 );
+			if ( s === 'extracting' ) {
+				tickT = setInterval( function () {
+					var n = ws.querySelector( '[data-uf-since]' );
+					if ( n ) n.textContent = readTiming( +n.dataset.ufSince, +n.dataset.ufTypical );
+				}, 1000 );
+			}
 		} else if ( s === 'failed' ) {
 			html += '<div class="uf-state-card uf-state-card--alert"><div><h2 class="uf-h3">The AI could not finish reading this project</h2><p class="uf-muted">' + esc( ( P.job && P.job.error ) || 'Unknown error.' ) + '</p>' + filesLine
 				+ '<div class="uf-ai-box" data-uf-ai></div>'
 				+ '<p class="uf-actions"><button class="uf-btn" data-uf-retry>Try again</button></p></div></div>';
 		} else if ( s === 'submitted' ) {
 			var revLabel = P.reviewer_name ? ( 'Submitted — waiting for ' + esc( P.reviewer_name ) ) : 'Submitted — waiting for your instructor';
-			html += '<div class="uf-state-card"><div><h2 class="uf-h3">' + revLabel + '</h2><p>You will see the decision here. The project cannot be edited while it is being reviewed.</p><p class="uf-actions"><a class="uf-btn uf-btn--ghost" href="' + previewUrl() + '">Preview the page</a></p></div></div>';
+			html += '<div class="uf-state-card"><div><h2 class="uf-h3">' + revLabel + '</h2><p>You will see the decision here. The project cannot be edited while it is being reviewed.</p><p class="uf-actions"><a class="uf-btn uf-btn--ghost" href="' + esc( previewUrl() ) + '">Preview the page</a></p></div></div>';
 		} else if ( s === 'approved' ) {
 			html += '<div class="uf-state-card uf-state-card--ok"><div><h2 class="uf-h3">Published</h2><p>Your project is live on the site.</p><p class="uf-actions"><a class="uf-btn" href="' + esc( P.url ) + '">View the live page</a></p></div></div>';
 		}
@@ -469,7 +550,7 @@
 				+ '<div class="uf-form-host" data-uf-form></div>'
 				+ '<div class="uf-savebar" role="region" aria-label="Save and submit"><span class="uf-save-status" data-uf-save-status aria-live="polite"></span>'
 				+ revPick
-				+ '<a class="uf-btn uf-btn--ghost" href="' + previewUrl() + '" data-uf-preview>Preview</a>'
+				+ '<a class="uf-btn uf-btn--ghost" href="' + esc( previewUrl() ) + '" data-uf-preview>Preview</a>'
 				+ '<button class="uf-btn uf-btn--ghost" data-uf-save>Save</button>'
 				+ '<button class="uf-btn" data-uf-submit>' + ( direct ? 'Publish' : 'Submit for review' ) + '</button></div>';
 		}
@@ -479,11 +560,19 @@
 		var retry = ws.querySelector( '[data-uf-retry]' );
 		if ( retry ) retry.addEventListener( 'click', function () {
 			if ( retryAi && ! retryAi.hasCredentials() ) {
+				retryAi.setError( 'Paste your API key above before retrying.' );
 				retryAi.focusKey();
 				return;
 			}
+			retry.disabled = true;
 			api( 'POST', '/projects/' + C.project + '/extract', { ai: retryAi ? retryAi.payload() : undefined } ).then( function ( p ) { P = p; render(); } ).catch( function ( e ) {
-				ws.innerHTML = '<div class="uf-alert uf-alert--error">' + esc( e.message ) + '</div>';
+				retry.disabled = false;
+				if ( retryAi ) {
+					retryAi.setError( e.message );
+				} else {
+					var card = ws.querySelector( '.uf-state-card' );
+					if ( card ) card.insertAdjacentHTML( 'beforeend', '<p class="uf-alert uf-alert--error">' + esc( e.message ) + '</p>' );
+				}
 			} );
 		} );
 
@@ -553,7 +642,8 @@
 				return save();
 			}
 			dirty = false;
-			status( p.errors.length ? 'Saved (' + p.errors.length + ' note' + ( p.errors.length === 1 ? '' : 's' ) + ' to review)' : 'All changes saved' );
+			var errCount = Array.isArray( p.errors ) ? p.errors.length : 0;
+			status( errCount ? 'Saved (' + errCount + ' note' + ( errCount === 1 ? '' : 's' ) + ' to review)' : 'All changes saved' );
 		}, function ( e ) {
 			saving = null;
 			status( 'Could not save: ' + e.message );

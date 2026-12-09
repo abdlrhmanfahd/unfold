@@ -17,9 +17,10 @@ Text Domain: unfold-theme
 	--uf-line-2c: #C5CED8;
 	--uf-ink-c: #0F1720;
 	--uf-dim-c: #566270;
-	--uf-signal: #0B8A7A;
+	--uf-signal: #087567;
 	--uf-signal-fill: #12B39C;
 	--uf-signal-soft: #E3F5F1;
+	--uf-header-h: 72px;
 }
 
 /* Line icons (inline SVG, 24×24, stroke = currentColor) */
@@ -27,6 +28,7 @@ Text Domain: unfold-theme
 
 /* ---------- Header ---------- */
 .uf-site-header { position: sticky; top: 0; z-index: 40; background: rgba(255, 255, 255, .92); backdrop-filter: saturate(1.5) blur(12px); -webkit-backdrop-filter: saturate(1.5) blur(12px); }
+body.single-unfold_project { --uf-header-h: 0px; }
 body.single-unfold_project .uf-site-header { position: relative; }
 .uf-site-header .wp-block-site-title a { text-decoration: none; display: inline-flex; align-items: center; gap: 10px; }
 .uf-site-header .wp-block-site-title a::before {
@@ -42,34 +44,14 @@ body.single-unfold_project .uf-site-header { position: relative; }
 .uf-account { display: inline-flex; align-items: center; gap: 8px; font-size: .9rem; font-weight: 600; text-decoration: none; color: #fff !important; background: var(--uf-ink-c); border-radius: 10px; padding: 9px 16px; white-space: nowrap; transition: background .15s, transform .15s, box-shadow .15s; box-shadow: 0 1px 2px rgba(15, 23, 32, .08); }
 .uf-account:hover { background: var(--uf-signal); transform: translateY(-1px); box-shadow: 0 4px 12px rgba(11, 138, 122, .2); }
 .uf-account.is-in { padding-left: 7px; }
-.uf-account .uf-avatar { width: 24px; height: 24px; font-size: .78rem; background: var(--uf-signal-fill); color: #fff; border-radius: 6px; }
+.uf-account .uf-avatar { width: 24px; height: 24px; font-size: .78rem; background: var(--uf-signal-fill); color: var(--uf-ink-c); border-radius: 6px; }
 .uf-avatar { display: inline-grid; place-items: center; border-radius: 50%; font-weight: 600; }
 
-/* ---------- Landing ---------- */
-.uf-hero { display: grid; gap: 56px; grid-template-columns: minmax(0, 1fr); align-items: center; }
-@media (min-width: 960px) { .uf-hero { grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); } }
-.uf-hero-title { font-size: clamp(2.5rem, 1.5rem + 3.6vw, 4.4rem); line-height: 1.03; letter-spacing: -.035em; font-weight: 600; margin: 0 0 22px; color: var(--uf-ink-c); }
-.uf-hero-title span { color: var(--uf-signal); }
-.uf-hero-lede { color: var(--uf-dim-c); font-size: 1.2rem; line-height: 1.6; margin: 0 0 30px; max-width: 32rem; }
-.uf-hero-row { display: flex; gap: 12px; flex-wrap: wrap; }
-.uf-hbtn { display: inline-flex; gap: 8px; align-items: center; text-decoration: none !important; font-weight: 600; font-size: .95rem; padding: 11px 20px; border-radius: 10px; background: var(--uf-signal); color: #fff !important; border: 1px solid var(--uf-signal); transition: background .15s, border-color .15s, transform .15s, box-shadow .15s; box-shadow: 0 2px 6px rgba(11, 138, 122, .18); }
+/* ---------- Landing buttons & steps ---------- */
+.uf-hbtn { display: inline-flex; gap: 8px; align-items: center; text-decoration: none !important; font-weight: 600; font-size: .95rem; padding: 11px 20px; border-radius: 10px; background: var(--uf-signal); color: #fff !important; border: 1px solid var(--uf-signal); transition: background .15s, border-color .15s, transform .15s, box-shadow .15s; box-shadow: 0 2px 6px rgba(8, 117, 103, .18); }
 .uf-hbtn:hover { background: var(--uf-ink-c); border-color: var(--uf-ink-c); transform: translateY(-1px); box-shadow: 0 6px 16px rgba(15, 23, 32, .14); }
 .uf-hbtn--line { background: rgba(255, 255, 255, .92); color: var(--uf-ink-c) !important; border-color: var(--uf-line-2c); box-shadow: 0 1px 2px rgba(15, 23, 32, .05); }
 .uf-hbtn--line:hover { background: #fff; border-color: var(--uf-ink-c); box-shadow: 0 4px 12px rgba(15, 23, 32, .08); }
-
-.uf-scope { border: 1px solid var(--uf-line-c); border-radius: 12px; padding: 20px 20px 14px; background-color: var(--uf-panel-c); background-image: linear-gradient(var(--uf-grid-c) 1px, transparent 1px), linear-gradient(90deg, var(--uf-grid-c) 1px, transparent 1px); background-size: 28px 28px; }
-.uf-scope svg.uf-loop { display: block; width: 100%; height: auto; }
-.uf-loop .node rect { fill: #fff; stroke: var(--uf-line-2c); stroke-width: 1.5; }
-.uf-loop .node.on rect { stroke: var(--uf-signal); fill: var(--uf-signal-soft); }
-.uf-loop .node text { fill: var(--uf-ink-c); font: 600 14px Onest, sans-serif; }
-.uf-loop .node .sub { fill: var(--uf-dim-c); font: 400 11.5px Onest, sans-serif; }
-.uf-loop .ic { stroke: var(--uf-signal); fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-.uf-loop .wire { stroke: #9AA7B4; stroke-width: 1.5; fill: none; }
-.uf-loop .wire-label { fill: var(--uf-dim-c); font: 400 11px Onest, sans-serif; }
-.uf-loop .pulse { stroke: var(--uf-signal-fill); stroke-width: 3; fill: none; stroke-linecap: round; stroke-dasharray: 14 520; animation: uf-run 3.2s linear infinite; }
-@keyframes uf-run { from { stroke-dashoffset: 534; } to { stroke-dashoffset: 0; } }
-@media (prefers-reduced-motion: reduce) { .uf-loop .pulse { animation: none; } }
-.uf-scope-caption { display: flex; gap: 8px; align-items: flex-start; color: var(--uf-dim-c); font-size: .82rem; margin: 10px 0 0; }
 
 .uf-steps4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin-top: 28px; }
 @media (max-width: 900px) { .uf-steps4 { grid-template-columns: 1fr 1fr; } }
@@ -84,13 +66,13 @@ body.single-unfold_project .uf-site-header { position: relative; }
 
 /* ---------- Footer ---------- */
 
-:where(a, button, input, select, summary):focus-visible { outline: 3px solid var(--uf-signal-fill); outline-offset: 2px; }
+:where(a, button, input, select, textarea, summary, [tabindex]):focus-visible { outline: 3px solid var(--uf-signal); outline-offset: 2px; }
 
 /* Wordmark */
 .uf-logo{display:inline-flex;align-items:center;color:var(--wp--preset--color--ink,#0F1720);line-height:0}
 .uf-logo svg{width:104px;height:auto;display:block}
-.uf-logo:hover{color:var(--wp--preset--color--signal,#0B8A7A)}
-.uf-logo:focus-visible{outline:2px solid #0B8A7A;outline-offset:4px;border-radius:2px}
+.uf-logo:hover{color:var(--wp--preset--color--signal,#087567)}
+.uf-logo:focus-visible{outline:2px solid #087567;outline-offset:4px;border-radius:2px}
 
 /* Footer */
 .uf-site-footer{background:#0F1720;color:#9AA7B4;margin-top:var(--wp--preset--spacing--60,4rem);padding-inline:max(clamp(16px,4vw,40px),env(safe-area-inset-left,0px)) max(clamp(16px,4vw,40px),env(safe-area-inset-right,0px))}

@@ -203,15 +203,16 @@ if (-not $SkipOllama) {
     if ($LASTEXITCODE -ne 0) { throw "Failed to pull Ollama model '$Model'." }
 }
 
-# 3. Enable Lab Local Ollama preset (and initial worker token) in WordPress.
-$ExtToken   = Join-Path $RepoRoot 'workers\extractor\worker-token.txt'
-$WorldToken = Join-Path $RepoRoot 'workers\world\worker-token.txt'
+# 3. Enable Lab Local Ollama preset (and initial worker token stored outside the web root) in WordPress.
+$TokenDir  = Join-Path $env:LOCALAPPDATA 'unfold-extractor'
+New-Item -ItemType Directory -Force -Path $TokenDir | Out-Null
+$TokenFile = Join-Path $TokenDir 'worker-token.txt'
 if (-not $SkipWordPress) {
     $studioCmd = Get-Command studio -ErrorAction SilentlyContinue
     if ($studioCmd) {
         Write-Host "Enabling Lab Local Ollama preset in WordPress..."
         $ErrorActionPreference = 'Continue'
-        & $studioCmd.Source wp eval-file (Join-Path $PSScriptRoot 'enable-ollama-preset.php') $Model $ExtToken 2>&1
+        & $studioCmd.Source wp eval-file (Join-Path $PSScriptRoot 'enable-ollama-preset.php') $Model $TokenFile 2>&1
         $wpExit = $LASTEXITCODE
         $ErrorActionPreference = 'Stop'
         if ($wpExit -ne 0) {
@@ -220,9 +221,6 @@ if (-not $SkipWordPress) {
     } else {
         Write-Host "Note: 'studio' CLI not found; enable Lab Local Ollama in wp-admin -> Projects -> Settings."
     }
-}
-if ((Test-Path $ExtToken) -and -not (Test-Path $WorldToken)) {
-    Copy-Item -Path $ExtToken -Destination $WorldToken -Force
 }
 
 # 4. Register Windows Scheduled Tasks for boot/logon auto-start.

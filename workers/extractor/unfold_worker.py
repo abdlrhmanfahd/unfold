@@ -25,25 +25,29 @@ import copy
 import csv
 import html
 import io
+import ipaddress
 import json
 import logging
 import math
 import os
 import re
+import socket
 import sys
 import time
 import zipfile
 import zlib
 from pathlib import PurePosixPath
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 import requests
 
 DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
+GEMINI_FALLBACK_MODELS = ("gemini-4-hydrogen", "gemini-3.1-pro", "gemini-3.1-flash", "gemini-3.1-flash-lite")
 DEFAULT_OLLAMA_URL = "http://localhost:11434"
-DEFAULT_OLLAMA_MODEL = "qwen3:14b"
+DEFAULT_OLLAMA_MODEL = "qwen3:8b"
 DEFAULT_OPENAI_MODEL = "llama-3.3-70b-versatile"
-DEFAULT_ANTHROPIC_MODEL = "claude-opus-4-1"
+DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-4-6"
+_MODEL_ID_RE = re.compile(r"^[A-Za-z0-9._:\-/]{1,128}$")
 
 _THINKING_MODEL_RE = re.compile(r"(?:^|/)(?:qwen3|deepseek-r1|qwq|gpt-oss|phi4-reasoning|cogito)", re.I)
 
@@ -59,6 +63,9 @@ def _is_thinking_model(model: str) -> bool:
 
 POLL_SECONDS = 10
 MAX_PDF_BYTES = 30 * 1024 * 1024
+MAX_TEXT_BYTES = 2 * 1024 * 1024
+MAX_DOCX_XML_BYTES = 10 * 1024 * 1024
+MAX_ZIP_DOWNLOAD_BYTES = int(os.environ.get("UNFOLD_MAX_ZIP_BYTES", str(1024 * 1024 * 1024)))
 MAX_CONTEXT_CHARS = 120_000
 BRIEF_VERSION = "1"
 
@@ -186,15 +193,24 @@ def output_schema(project_schema: dict) -> dict:
 TEXT_RUN = re.compile(r"<w:t(?:\s[^>]*)?>(.*?)</w:t>", flags=re.S)
 
 
+def _read_zip_limited(z: zipfile.ZipFile, path: str, limit: int) -> bytes:
+    """Read at most `limit` bytes from a ZIP member, raising ValueError if exceeded."""
+    with z.open(path) as fh:
+        data = fh.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"{path} exceeds maximum allowed size ({human_size(limit)}).")
+    return data
+
+
 def docx_text(data: bytes) -> str:
     """Paragraph and table text from a .docx, in document order."""
     with zipfile.ZipFile(io.BytesIO(data)) as z:
-        xml = z.read("word/document.xml").decode("utf-8", "replace")
+        xml = _read_zip_limited(z, "word/document.xml", MAX_DOCX_XML_BYTES).decode("utf-8", "replace")
     out = []
-    for block in re.findall(r"<w:p[ >].*?</w:p>|<w:tbl>.*?</w:tbl>", xml, flags=re.S):
+    for block in re.findall(r"<w:p[ >].*?</w:p>|<w:tbl[ >].*?</w:tbl>", xml, flags=re.S):
         if block.startswith("<w:tbl"):
             for row in re.findall(r"<w:tr[ >].*?</w:tr>", block, flags=re.S):
-                cells = ["".join(TEXT_RUN.findall(c)) for c in re.findall(r"<w:tc>.*?</w:tc>", row, flags=re.S)]
+                cells = ["".join(TEXT_RUN.findall(c)) for c in re.findall(r"<w:tc[ >].*?</w:tc>", row, flags=re.S)]
                 out.append(" | ".join(html.unescape(c).strip() for c in cells))
         else:
             t = html.unescape("".join(TEXT_RUN.findall(block)))
@@ -381,7 +397,7 @@ def build_context(z: zipfile.ZipFile, files: list[dict], report: str | None) -> 
     added_docs = 0
     for path, _f in sorted(extra_docs, key=_doc_priority):
         try:
-            raw_doc = z.read(path)
+            raw_doc = _read_zip_limited(z, path, MAX_PDF_BYTES)
             doc_txt = pdf_text(raw_doc, max_chars=12_000) if path.lower().endswith(".pdf") else docx_text(raw_doc)[:12_000]
         except Exception:  # noqa: BLE001
             doc_txt = ""
@@ -397,7 +413,10 @@ def build_context(z: zipfile.ZipFile, files: list[dict], report: str | None) -> 
         if ((name.startswith("readme") or name.endswith(".md")) and f["size"] < 40_000) or (
             name.endswith(".json") and f["size"] < 16_000 and any(k in name for k in ("config", "calibration", "result", "analysis", "metric"))
         ):
-            add(path, z.read(path).decode("utf-8", "replace"))
+            try:
+                add(path, _read_zip_limited(z, path, 64_000).decode("utf-8", "replace"))
+            except Exception:  # noqa: BLE001
+                pass
 
     csv_paths = [p for p in readable if p.lower().endswith((".csv", ".tsv"))]
 
@@ -426,7 +445,10 @@ def build_context(z: zipfile.ZipFile, files: list[dict], report: str | None) -> 
     code_paths = [p for p, f in readable.items() if f["kind"] == "code" and p.lower().endswith((".py", ".m")) and f["size"] < 200_000]
     runtime_paths = [p for p in code_paths if not _HELPER_CODE_RE.search(p)] or code_paths
     for path in runtime_paths:
-        lines = z.read(path).decode("utf-8", "replace").splitlines()[:120]
+        try:
+            lines = _read_zip_limited(z, path, MAX_TEXT_BYTES).decode("utf-8", "replace").splitlines()[:120]
+        except Exception:  # noqa: BLE001
+            continue
         if not add(path, f"first {len(lines)} lines:\n" + "\n".join(lines)):
             break
 
@@ -594,7 +616,7 @@ def _parse_report_pages(z: zipfile.ZipFile, report: str | None) -> list[tuple[in
     if not report:
         return []
     try:
-        raw = z.read(report)
+        raw = _read_zip_limited(z, report, MAX_PDF_BYTES)
     except Exception:  # noqa: BLE001
         return []
     low = report.lower()
@@ -723,7 +745,7 @@ def _inspect_code_subsystems(z: zipfile.ZipFile, files: list[dict]) -> tuple[lis
         if low.endswith(".py"):
             stack_set.add("python")
             try:
-                src = z.read(p).decode("utf-8", "replace")
+                src = _read_zip_limited(z, p, MAX_TEXT_BYTES).decode("utf-8", "replace")
             except Exception:  # noqa: BLE001
                 src = ""
             code_texts[p] = src
@@ -911,7 +933,11 @@ def _open_zip(zip_src: bytes | str) -> zipfile.ZipFile:
 
 def local_rules_extract(zip_bytes: bytes | str, files: list[dict], report: str | None) -> tuple[dict, dict]:
     """Rich zero-AI local extractor producing schema-valid project structure from report & AST."""
-    z = _open_zip(zip_bytes)
+    with _open_zip(zip_bytes) as z:
+        return _local_rules_extract_zip(z, files, report)
+
+
+def _local_rules_extract_zip(z: zipfile.ZipFile, files: list[dict], report: str | None) -> tuple[dict, dict]:
     pages = _parse_report_pages(z, report)
     full_text = "\n\n".join(body for _, body in pages)
     title = _pick_title(pages, report)
@@ -1084,13 +1110,88 @@ def local_rules_extract(zip_bytes: bytes | str, files: list[dict], report: str |
     return enforce_rules(data), meta
 
 
+GEMINI_IMAGE_MODELS = (
+    "gemini-3.1-pro-image",
+    "gemini-3.1-flash-image",
+    "gemini-3.1-flash-lite-image",
+)
+OPENAI_IMAGE_MODELS = (
+    "gpt-image-1.5",
+    "gpt-image-1",
+)
+POLLINATIONS_IMAGE_MODELS = (
+    "flux",
+    "gptimage",
+)
+
+
+def _validate_model_id(model: str) -> str:
+    m = (model or "").strip()
+    if not m or not _MODEL_ID_RE.match(m) or ".." in m:
+        raise ValueError(f"Invalid AI model ID: {model!r}")
+    return m
+
+
+def _validate_base_url(url: str | None, allow_local: bool = False) -> str | None:
+    raw = (url or "").strip().rstrip("/")
+    if not raw:
+        return None
+    parsed = urlparse(raw)
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").lower()
+    if not host or parsed.username or parsed.password:
+        raise ValueError("Invalid AI base URL.")
+    if allow_local:
+        if scheme not in ("http", "https"):
+            raise ValueError("Local AI base URL must use http or https.")
+        if scheme == "http" and host not in ("localhost", "127.0.0.1", "::1"):
+            raise ValueError("Plain http AI base URL is only allowed for localhost.")
+        return raw
+    if scheme != "https":
+        raise ValueError("External AI base URL must use https.")
+    if host in ("localhost", "127.0.0.1", "::1") or host.endswith((".local", ".internal", ".localhost")):
+        raise ValueError("External AI base URL cannot target local or internal hosts.")
+    try:
+        ip = ipaddress.ip_address(host.strip("[]"))
+        ips = [ip]
+    except ValueError:
+        ips = []
+        try:
+            for info in socket.getaddrinfo(host, None):
+                addr = info[4][0].split("%", 1)[0]
+                ips.append(ipaddress.ip_address(addr))
+        except socket.gaierror:
+            ips = []
+    for ip in ips:
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
+            raise ValueError("External AI base URL resolved to a non-public IP address.")
+    return raw
+
+
+def _close_response(resp) -> None:
+    close = getattr(resp, "close", None)
+    if callable(close):
+        close()
+
+
 class LLMClient:
     """Unified client supporting free Gemini, local Ollama, OpenAI-compatible endpoints, local rules, or optional Anthropic."""
 
-    def __init__(self, provider: str | None = None, model: str | None = None, api_key: str | None = None, base_url: str | None = None):
+    def __init__(
+        self,
+        provider: str | None = None,
+        model: str | None = None,
+        api_key: str | None = None,
+        base_url: str | None = None,
+        use_server_key: bool = True,
+        from_job: bool = False,
+    ):
         self.provider = (provider or os.environ.get("UNFOLD_AI_PROVIDER") or self.detect_provider()).strip().lower()
         self.api_key = (api_key or "").strip() or None
-        self.base_url = (base_url or "").strip().rstrip("/") or None
+        self.use_server_key = bool(use_server_key)
+        self.from_job = bool(from_job)
+        allow_local = self.provider == "ollama"
+        self.base_url = _validate_base_url(base_url, allow_local=allow_local)
         self.model = self._resolve_model(model)
 
     @staticmethod
@@ -1115,9 +1216,10 @@ class LLMClient:
         return "local_rules"
 
     def _resolve_model(self, model_override: str | None = None) -> str:
-        override = (model_override or "").strip() or os.environ.get("UNFOLD_AI_MODEL")
+        env_model = "" if self.from_job else (os.environ.get("UNFOLD_AI_MODEL") or "")
+        override = (model_override or "").strip() or env_model.strip()
         if override:
-            return override
+            return _validate_model_id(override)
         if self.provider == "gemini":
             return DEFAULT_GEMINI_MODEL
         if self.provider == "ollama":
@@ -1128,10 +1230,139 @@ class LLMClient:
             return DEFAULT_ANTHROPIC_MODEL
         return "local_rules"
 
-    def _gemini_json(self, system: str, parts: list[dict], max_tokens: int, on_progress=None, timeout: int = 300) -> tuple[dict, dict]:
-        key = self.api_key or os.environ.get("GEMINI_API_KEY") or read_secret_file("gemini-key.txt")
+    @staticmethod
+    def _gemini_error_detail(resp: requests.Response) -> str:
+        try:
+            err = (resp.json() or {}).get("error") or {}
+            msg = str(err.get("message") or "").strip()
+            if msg:
+                return msg[:200]
+        except Exception:  # noqa: BLE001
+            pass
+        return re.sub(r"\s+", " ", (resp.text or "")).strip()[:200]
+
+    @staticmethod
+    def _retry_after_seconds(resp: requests.Response, default_s: float) -> float:
+        raw = (resp.headers.get("Retry-After") or "").strip() if hasattr(resp, "headers") and resp.headers else ""
+        if raw.isdigit():
+            return max(1.0, min(30.0, float(raw)))
+        return default_s
+
+    def _gemini_call_model(
+        self,
+        model: str,
+        key: str,
+        system: str,
+        g_parts: list[dict],
+        max_tokens: int,
+        timeout: int,
+        thinking_level: str,
+        on_progress=None,
+    ) -> tuple[dict, dict]:
+        safe_model = quote(_validate_model_id(model), safe="._-")
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{safe_model}:generateContent"
+        messages = [{"role": "user", "parts": g_parts}]
+        usage = {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0}
+        gen_cfg: dict = {
+            "responseMimeType": "application/json",
+            "maxOutputTokens": max_tokens,
+        }
+        if model.startswith("gemini-4"):
+            gen_cfg["thinkingConfig"] = {"thinkingLevel": thinking_level}
+        else:
+            gen_cfg["temperature"] = 0.0
+
+        for attempt in (1, 2):
+            if on_progress:
+                detail = "Sending PDF & files…" if attempt == 1 else "Repairing JSON formatting…"
+                on_progress("ai", f"AI reading with {model}…", 45 if attempt == 1 else 75, detail, 0)
+            payload = {
+                "system_instruction": {"parts": [{"text": system}]},
+                "contents": messages,
+                "generationConfig": gen_cfg,
+            }
+            r = None
+            last_req_err = None
+            for try_idx in range(3):
+                try:
+                    r = requests.post(url, headers={"x-goog-api-key": key}, json=payload, timeout=(20, timeout))
+                    last_req_err = None
+                except (requests.Timeout, requests.ConnectionError) as exc:
+                    last_req_err = exc
+                    r = None
+                    log.warning("gemini request error on %s (%s), retrying...", model, type(exc).__name__)
+                    if try_idx < 2:
+                        if on_progress:
+                            on_progress("ai", f"Waiting for {model}…", 50, "Connection timed out, retrying…", 0)
+                        time.sleep(3 * (try_idx + 1))
+                        continue
+                    raise
+                if r.status_code == 429 and try_idx < 2:
+                    wait_s = self._retry_after_seconds(r, 4.0 * (2 ** try_idx))
+                    log.warning("gemini %s returned HTTP 429, backing off %.1fs...", model, wait_s)
+                    if on_progress:
+                        on_progress("ai", f"Rate limited on {model}…", 48, f"Retrying in {int(wait_s)}s…", 0)
+                    time.sleep(wait_s)
+                    continue
+                if r.status_code not in (500, 502, 503, 504) or try_idx == 2:
+                    break
+                log.warning("gemini %s returned HTTP %s, retrying...", model, r.status_code)
+                if on_progress:
+                    on_progress("ai", f"Waiting for {model}…", 50, f"Temporary HTTP {r.status_code}, retrying…", 0)
+                time.sleep(3 * (try_idx + 1))
+            if last_req_err is not None:
+                raise last_req_err
+            if r.status_code in (401, 403):
+                raise RuntimeError("Gemini API key is invalid or unauthorized. Check GEMINI_API_KEY.")
+            if r.status_code == 429:
+                raise RuntimeError("Gemini free-tier rate limit reached. Try again in a minute.")
+            if not r.ok:
+                detail = self._gemini_error_detail(r)
+                err = RuntimeError(f"Gemini {model} returned HTTP {r.status_code}" + (f" ({detail})" if detail else "."))
+                err.status_code = r.status_code  # type: ignore[attr-defined]
+                raise err
+            body = r.json()
+            um = body.get("usageMetadata") or {}
+            usage["input_tokens"] += int(um.get("promptTokenCount") or 0)
+            usage["output_tokens"] += int(um.get("candidatesTokenCount") or 0)
+            cands = body.get("candidates") or []
+            if not cands:
+                block_reason = ((body.get("promptFeedback") or {}).get("blockReason") or "").strip()
+                raise RuntimeError(f"Gemini returned no candidates{f' ({block_reason})' if block_reason else '.'}")
+            cand_parts = (cands[0].get("content") or {}).get("parts") or []
+            text = "".join(pt.get("text", "") for pt in cand_parts if isinstance(pt, dict) and not pt.get("thought"))
+            if not text.strip() and cand_parts:
+                finish = cands[0].get("finishReason") or "unknown"
+                raise RuntimeError(f"Gemini {model} returned no JSON output (finishReason={finish}).")
+            try:
+                return parse_json(text), {"model": model, "usage": usage}
+            except json.JSONDecodeError as e:
+                if attempt == 2:
+                    raise RuntimeError(f"Gemini returned invalid JSON ({e.msg}).")
+                messages = messages + [
+                    {"role": "model", "parts": [{"text": text}]},
+                    {"role": "user", "parts": [{"text": f"Invalid JSON ({e.msg}). Reply with the complete corrected JSON object only."}]},
+                ]
+        raise RuntimeError("unreachable")
+
+    def _gemini_json(
+        self,
+        system: str,
+        parts: list[dict],
+        max_tokens: int,
+        on_progress=None,
+        timeout: int = 300,
+        thinking_level: str = "medium",
+    ) -> tuple[dict, dict]:
+        if self.api_key:
+            key = self.api_key
+        elif self.use_server_key:
+            key = os.environ.get("GEMINI_API_KEY") or read_secret_file("gemini-key.txt")
+        else:
+            key = None
         if not key:
-            raise RuntimeError("Missing GEMINI_API_KEY (or gemini-key.txt). Get a free key from Google AI Studio.")
+            raise RuntimeError("Missing GEMINI_API_KEY (or saved Gemini API key). Get a free key from Google AI Studio.")
+
         g_parts: list[dict] = []
         for p in parts:
             if p["type"] == "pdf":
@@ -1139,86 +1370,36 @@ class LLMClient:
             else:
                 g_parts.append({"text": p["text"]})
 
-        models_to_try = [self.model]
-        if self.model != DEFAULT_GEMINI_MODEL:
-            models_to_try.append(DEFAULT_GEMINI_MODEL)
-
-        last_exc: Exception | None = None
-        for model_name in models_to_try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
-            messages = [{"role": "user", "parts": g_parts}]
-            usage = {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0}
+        chain = [self.model] + [m for m in GEMINI_FALLBACK_MODELS if m != self.model]
+        last_err: Exception | None = None
+        for idx, candidate_model in enumerate(chain):
             try:
-                for attempt in (1, 2):
-                    if on_progress:
-                        detail = "Sending PDF & files…" if attempt == 1 else "Repairing JSON formatting…"
-                        on_progress("ai", f"AI reading with {model_name}…", 45 if attempt == 1 else 75, detail, 0)
-                    payload = {
-                        "system_instruction": {"parts": [{"text": system}]},
-                        "contents": messages,
-                        "generationConfig": {
-                            "responseMimeType": "application/json",
-                            "maxOutputTokens": max_tokens,
-                            "temperature": 0.0,
-                        },
-                    }
-                    r = None
-                    last_req_err = None
-                    for try_idx in range(3):
-                        try:
-                            r = requests.post(url, headers={"x-goog-api-key": key}, json=payload, timeout=(20, timeout))
-                            last_req_err = None
-                        except (requests.Timeout, requests.ConnectionError) as exc:
-                            last_req_err = exc
-                            r = None
-                            log.warning("gemini %s request error (%s), retrying...", model_name, type(exc).__name__)
-                            if try_idx < 2:
-                                if on_progress:
-                                    on_progress("ai", f"Waiting for {model_name}…", 50, "Connection timed out, retrying…", 0)
-                                time.sleep(3 * (try_idx + 1))
-                                continue
-                            raise
-                        if r.status_code not in (500, 502, 503, 504) or try_idx == 2:
-                            break
-                        log.warning("gemini returned HTTP %s, retrying...", r.status_code)
-                        if on_progress:
-                            on_progress("ai", f"Waiting for {model_name}…", 50, f"Temporary HTTP {r.status_code}, retrying…", 0)
-                        time.sleep(3 * (try_idx + 1))
-                    if last_req_err is not None:
-                        raise last_req_err
-                    if r.status_code in (401, 403):
-                        raise RuntimeError("Gemini API key is invalid or unauthorized. Check GEMINI_API_KEY.")
-                    if r.status_code == 429:
-                        raise RuntimeError("Gemini free-tier rate limit reached. Try again in a minute.")
-                    r.raise_for_status()
-                    body = r.json()
-                    um = body.get("usageMetadata") or {}
-                    usage["input_tokens"] += int(um.get("promptTokenCount") or 0)
-                    usage["output_tokens"] += int(um.get("candidatesTokenCount") or 0)
-                    cands = body.get("candidates") or []
-                    if not cands:
-                        raise RuntimeError("Gemini returned no candidates.")
-                    text = "".join(pt.get("text", "") for pt in (cands[0].get("content", {}).get("parts") or []))
-                    try:
-                        return parse_json(text), {"model": model_name, "usage": usage}
-                    except json.JSONDecodeError as e:
-                        if attempt == 2:
-                            raise RuntimeError(f"Gemini returned invalid JSON ({e.msg}).")
-                        messages = messages + [
-                            {"role": "model", "parts": [{"text": text}]},
-                            {"role": "user", "parts": [{"text": f"Invalid JSON ({e.msg}). Reply with the complete corrected JSON object only."}]},
-                        ]
-            except (requests.Timeout, requests.ConnectionError, requests.HTTPError) as exc:
-                last_exc = exc
-                if model_name != models_to_try[-1]:
-                    log.warning("gemini model %s failed (%s); falling back to %s", model_name, exc, models_to_try[-1])
-                    if on_progress:
-                        on_progress("ai", f"Switching to {models_to_try[-1]}…", 52, f"{model_name} timed out/unavailable", 0)
+                return self._gemini_call_model(
+                    candidate_model,
+                    key,
+                    system,
+                    g_parts,
+                    max_tokens,
+                    timeout,
+                    thinking_level,
+                    on_progress=on_progress,
+                )
+            except (RuntimeError, requests.Timeout, requests.ConnectionError) as exc:
+                last_err = exc
+                status = getattr(exc, "status_code", None)
+                if "invalid or unauthorized" in str(exc).lower():
+                    raise
+                if idx + 1 < len(chain) and (isinstance(exc, (requests.Timeout, requests.ConnectionError)) or status in (400, 404, 429, 500, 502, 503, 504) or "rate limit" in str(exc).lower() or "no json output" in str(exc).lower()):
+                    log.warning("gemini %s failed (%s); falling back to %s", candidate_model, exc, chain[idx + 1])
                     continue
                 raise
-        if last_exc is not None:
-            raise last_exc
-        raise RuntimeError("unreachable")
+            except requests.RequestException as exc:
+                last_err = exc
+                if idx + 1 < len(chain):
+                    log.warning("gemini %s request failed (%s); falling back to %s", candidate_model, exc, chain[idx + 1])
+                    continue
+                raise
+        raise last_err or RuntimeError("Gemini extraction failed.")
 
     def _ollama_json(self, system: str, parts: list[dict], on_progress=None) -> tuple[dict, dict]:
         base = (self.base_url or os.environ.get("UNFOLD_OLLAMA_URL", DEFAULT_OLLAMA_URL)).rstrip("/")
@@ -1252,41 +1433,56 @@ class LLMClient:
             }
             if thinking:
                 payload["think"] = True
-            r = requests.post(f"{base}/api/chat", json=payload, stream=True, timeout=(15, 300))
-            if r.status_code == 400 and payload.get("think") is True and "think" in (r.text or "").lower():
-                payload.pop("think", None)
-                r = requests.post(f"{base}/api/chat", json=payload, stream=True, timeout=(15, 300))
-            r.raise_for_status()
-            chunks: list[str] = []
-            thinking_chars = 0
-            out_chars = 0
-            prompt_tokens = 0
-            eval_tokens = 0
-            last_report = time.monotonic()
-            for raw_line in r.iter_lines(decode_unicode=True):
-                if not raw_line:
-                    continue
-                chunk = json.loads(raw_line)
-                msg = chunk.get("message") or {}
-                think_piece = msg.get("thinking") or ""
-                if think_piece:
-                    thinking_chars += len(think_piece)
-                piece = msg.get("content") or ""
-                if piece:
-                    chunks.append(piece)
-                    out_chars += len(piece)
-                if on_progress and (thinking_chars + out_chars) > 0 and (time.monotonic() - last_report >= 2.5):
-                    last_report = time.monotonic()
-                    total_ch = thinking_chars + out_chars
-                    phase = "Reasoning step-by-step…" if thinking_chars > 0 and out_chars == 0 else "Writing structured fields…"
-                    pct = min(84, 45 + int(total_ch / 100))
-                    on_progress("ai", f"Extracting with {self.model}…", pct, phase, total_ch)
-                if chunk.get("done"):
-                    prompt_tokens = int(chunk.get("prompt_eval_count") or 0)
-                    eval_tokens = int(chunk.get("eval_count") or 0)
+
+            def _read_ollama_stream(req_payload: dict) -> tuple[str, int, int, int]:
+                r = requests.post(f"{base}/api/chat", json=req_payload, stream=True, timeout=(15, 300))
+                try:
+                    if r.status_code == 400 and req_payload.get("think") is True and "think" in (r.text or "").lower():
+                        req_payload.pop("think", None)
+                        r2 = requests.post(f"{base}/api/chat", json=req_payload, stream=True, timeout=(15, 300))
+                        try:
+                            r2.raise_for_status()
+                            return _consume_ollama_lines(r2)
+                        finally:
+                            _close_response(r2)
+                    r.raise_for_status()
+                    return _consume_ollama_lines(r)
+                finally:
+                    _close_response(r)
+
+            def _consume_ollama_lines(resp) -> tuple[str, int, int, int]:
+                chunks: list[str] = []
+                t_chars = 0
+                o_chars = 0
+                p_tokens = 0
+                e_tokens = 0
+                last_report = time.monotonic()
+                for raw_line in resp.iter_lines(decode_unicode=True):
+                    if not raw_line:
+                        continue
+                    chunk = json.loads(raw_line)
+                    msg = chunk.get("message") or {}
+                    think_piece = msg.get("thinking") or ""
+                    if think_piece:
+                        t_chars += len(think_piece)
+                    piece = msg.get("content") or ""
+                    if piece:
+                        chunks.append(piece)
+                        o_chars += len(piece)
+                    if on_progress and (t_chars + o_chars) > 0 and (time.monotonic() - last_report >= 2.5):
+                        last_report = time.monotonic()
+                        total_ch = t_chars + o_chars
+                        phase = "Reasoning step-by-step…" if t_chars > 0 and o_chars == 0 else "Writing structured fields…"
+                        pct = min(84, 45 + int(total_ch / 100))
+                        on_progress("ai", f"Extracting with {self.model}…", pct, phase, total_ch)
+                    if chunk.get("done"):
+                        p_tokens = int(chunk.get("prompt_eval_count") or 0)
+                        e_tokens = int(chunk.get("eval_count") or 0)
+                return "".join(chunks), t_chars, p_tokens, e_tokens
+
+            text, thinking_chars, prompt_tokens, eval_tokens = _read_ollama_stream(payload)
             if thinking_chars > 0:
                 log.info("ollama thinking: %d chars (%s)", thinking_chars, self.model)
-            text = "".join(chunks)
             try:
                 usage = {
                     "input_tokens": prompt_tokens,
@@ -1304,8 +1500,19 @@ class LLMClient:
         raise RuntimeError("unreachable")
 
     def _openai_compat_json(self, system: str, parts: list[dict], max_tokens: int) -> tuple[dict, dict]:
-        base = (self.base_url or os.environ.get("UNFOLD_AI_BASE_URL") or "https://api.groq.com/openai/v1").rstrip("/")
-        key = self.api_key or os.environ.get("UNFOLD_AI_API_KEY") or read_secret_file("ai-key.txt") or ""
+        env_base = os.environ.get("UNFOLD_AI_BASE_URL") if self.use_server_key else None
+        base = _validate_base_url(self.base_url or env_base or "https://api.groq.com/openai/v1", allow_local=False)
+        if not base:
+            raise RuntimeError("Missing OpenAI-compatible base URL.")
+        if self.api_key:
+            key = self.api_key
+        elif self.use_server_key and not self.base_url:
+            key = os.environ.get("UNFOLD_AI_API_KEY") or read_secret_file("ai-key.txt") or ""
+        else:
+            key = ""
+        if not key and not self.use_server_key:
+            raise RuntimeError("Missing API key for OpenAI-compatible provider.")
+        capped_tokens = min(int(max_tokens), 16384)
         text_chunks = []
         for p in parts:
             if p["type"] == "pdf":
@@ -1320,12 +1527,32 @@ class LLMClient:
             {"role": "user", "content": "\n\n".join(text_chunks)},
         ]
         for attempt in (1, 2):
-            r = requests.post(
-                f"{base}/chat/completions",
-                headers=headers,
-                json={"model": self.model, "messages": messages, "max_tokens": max_tokens, "temperature": 0.1, "response_format": {"type": "json_object"}},
-                timeout=180,
-            )
+            r = None
+            last_req_err = None
+            for try_idx in range(3):
+                try:
+                    r = requests.post(
+                        f"{base}/chat/completions",
+                        headers=headers,
+                        json={"model": self.model, "messages": messages, "max_tokens": capped_tokens, "temperature": 0.1, "response_format": {"type": "json_object"}},
+                        timeout=180,
+                    )
+                    last_req_err = None
+                except (requests.Timeout, requests.ConnectionError) as exc:
+                    last_req_err = exc
+                    r = None
+                    if try_idx < 2:
+                        time.sleep(3 * (try_idx + 1))
+                        continue
+                    raise
+                if r.status_code == 429 and try_idx < 2:
+                    time.sleep(self._retry_after_seconds(r, 4.0 * (2 ** try_idx)))
+                    continue
+                if r.status_code not in (500, 502, 503, 504) or try_idx == 2:
+                    break
+                time.sleep(3 * (try_idx + 1))
+            if last_req_err is not None:
+                raise last_req_err
             r.raise_for_status()
             body = r.json()
             text = ((body.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
@@ -1344,8 +1571,16 @@ class LLMClient:
 
     def _anthropic_json(self, system: str, parts: list[dict], max_tokens: int) -> tuple[dict, dict]:
         import anthropic  # optional legacy fallback
-        key = self.api_key or os.environ.get("ANTHROPIC_API_KEY") or read_secret_file("anthropic-key.txt")
-        client = anthropic.Anthropic(max_retries=3, api_key=key) if key else anthropic.Anthropic(max_retries=3)
+        if self.api_key:
+            key = self.api_key
+        elif self.use_server_key:
+            key = os.environ.get("ANTHROPIC_API_KEY") or read_secret_file("anthropic-key.txt")
+        else:
+            key = None
+        if not key:
+            raise RuntimeError("Missing Anthropic API key.")
+        capped_tokens = min(int(max_tokens), 16384)
+        client = anthropic.Anthropic(max_retries=3, api_key=key)
         content = []
         for p in parts:
             if p["type"] == "pdf":
@@ -1354,7 +1589,7 @@ class LLMClient:
                 content.append({"type": "text", "text": p["text"]})
         messages = [{"role": "user", "content": content}]
         for attempt in (1, 2):
-            msg = client.messages.create(model=self.model, max_tokens=max_tokens, system=system, messages=messages)
+            msg = client.messages.create(model=self.model, max_tokens=capped_tokens, system=system, messages=messages)
             text = "".join(b.text for b in msg.content if b.type == "text")
             try:
                 u = msg.usage
@@ -1366,9 +1601,24 @@ class LLMClient:
                 messages = messages + [{"role": "assistant", "content": text}, {"role": "user", "content": f"Invalid JSON ({e.msg}). Reply with corrected JSON only."}]
         raise RuntimeError("unreachable")
 
-    def ask_json(self, system: str, parts: list[dict], max_tokens: int = 32768, on_progress=None, timeout: int | None = None) -> tuple[dict, dict]:
+    def ask_json(
+        self,
+        system: str,
+        parts: list[dict],
+        max_tokens: int = 32768,
+        on_progress=None,
+        timeout: int | None = None,
+        thinking_level: str = "medium",
+    ) -> tuple[dict, dict]:
         if self.provider == "gemini":
-            return self._gemini_json(system, parts, max_tokens, on_progress=on_progress, timeout=timeout or 120)
+            return self._gemini_json(
+                system,
+                parts,
+                max_tokens,
+                on_progress=on_progress,
+                timeout=timeout or 240,
+                thinking_level=thinking_level,
+            )
         if self.provider == "ollama":
             return self._ollama_json(system, parts, on_progress=on_progress)
         if self.provider == "openai_compat":
@@ -1383,34 +1633,33 @@ class LLMClient:
 
 
 def build_parts(zip_bytes: bytes | str, files: list[dict], report: str | None) -> list[dict]:
-    z = _open_zip(zip_bytes)
     if not report:
         raise ValueError("No report (PDF or Word) was found in the ZIP.")
-    data = z.read(report)
-    low = report.lower()
-    parts: list[dict] = []
-    if low.endswith(".pdf"):
-        if len(data) > MAX_PDF_BYTES:
-            raise ValueError(f"The report PDF is {human_size(len(data))}; the limit is 30 MB. Upload a smaller PDF or a .docx.")
-        parts.append({"type": "pdf", "bytes": data, "title": report})
-        report_note = f"The team report is the attached PDF ({report})."
-    elif low.endswith(".docx"):
-        parts.append({"type": "text", "text": f'<report name="{report}">\n{docx_text(data)}\n</report>'})
-        report_note = f"The team report ({report}) is given as text above (tables flattened as rows separated by |)."
-    else:
-        raise ValueError("The report must be a PDF or a .docx file (old .doc is not supported).")
+    with _open_zip(zip_bytes) as z:
+        low = report.lower()
+        parts: list[dict] = []
+        if low.endswith(".pdf"):
+            data = _read_zip_limited(z, report, MAX_PDF_BYTES)
+            parts.append({"type": "pdf", "bytes": data, "title": report})
+            report_note = f"The team report is the attached PDF ({report})."
+        elif low.endswith(".docx"):
+            data = _read_zip_limited(z, report, MAX_PDF_BYTES)
+            parts.append({"type": "text", "text": f'<report name="{report}">\n{docx_text(data)}\n</report>'})
+            report_note = f"The team report ({report}) is given as text above (tables flattened as rows separated by |)."
+        else:
+            raise ValueError("The report must be a PDF or a .docx file (old .doc is not supported).")
 
-    context = build_context(z, files, report)
-    parts.append({
-        "type": "text",
-        "text": (
-            f"{report_note}\n\nOther files in the team's ZIP (inventory first, then excerpts of the most informative small files):\n\n"
-            f"{context}\n\n"
-            "Fill in the Unfold project description for this project. Remember: anything not stated is null, "
-            "every tracked status is \"extracted\", and source_ref points to where the value is stated."
-        ),
-    })
-    return parts
+        context = build_context(z, files, report)
+        parts.append({
+            "type": "text",
+            "text": (
+                f"{report_note}\n\nOther files in the team's ZIP (inventory first, then excerpts of the most informative small files):\n\n"
+                f"{context}\n\n"
+                "Fill in the Unfold project description for this project. Remember: anything not stated is null, "
+                "every tracked status is \"extracted\", and source_ref points to where the value is stated."
+            ),
+        })
+        return parts
 
 
 _OLLAMA_COMPACT_TEMPLATE = """Answer with ONE valid JSON object using ONLY these top-level keys:
@@ -1844,10 +2093,8 @@ def find_briefs(files: list[dict], report: str | None) -> list[str]:
 
 
 def doc_part(z: zipfile.ZipFile, path: str) -> dict:
-    data = z.read(path)
+    data = _read_zip_limited(z, path, MAX_PDF_BYTES)
     if path.lower().endswith(".pdf"):
-        if len(data) > MAX_PDF_BYTES:
-            raise ValueError(f"{path} is too large to read")
         return {"type": "pdf", "bytes": data, "title": path}
     return {"type": "text", "text": f'<document name="{path}">\n{docx_text(data)}\n</document>'}
 
@@ -1857,30 +2104,31 @@ def brief_score(client: LLMClient, zip_bytes: bytes | str, files: list[dict], re
         return None
     if client.provider == "ollama" and os.environ.get("UNFOLD_OLLAMA_BRIEF", "0") != "1":
         return None
-    z = _open_zip(zip_bytes)
     briefs = find_briefs(files, report)
     if not briefs or not report:
         return None
 
-    def _ask_brief(prompt: str, q_parts: list[dict]) -> tuple[dict, dict]:
-        try:
-            return client.ask_json(prompt, q_parts, max_tokens=16384, timeout=90)
-        except (RuntimeError, requests.RequestException) as exc:
-            if client.provider == "gemini" and client.model != DEFAULT_GEMINI_MODEL:
-                log.warning("brief check fell back to %s after %s error (%s)", DEFAULT_GEMINI_MODEL, client.model, exc)
-                fallback = LLMClient(provider="gemini", model=DEFAULT_GEMINI_MODEL, api_key=client.api_key)
-                return fallback.ask_json(prompt, q_parts, max_tokens=16384, timeout=90)
-            raise
+    with _open_zip(zip_bytes) as z:
+        def _ask_brief(prompt: str, q_parts: list[dict]) -> tuple[dict, dict]:
+            try:
+                return client.ask_json(prompt, q_parts, max_tokens=16384, timeout=120, thinking_level="low")
+            except (RuntimeError, requests.RequestException) as exc:
+                if client.provider == "gemini":
+                    fb_model = DEFAULT_GEMINI_MODEL if client.model != DEFAULT_GEMINI_MODEL else "gemini-3.1-flash"
+                    log.warning("brief check fell back to %s after %s error (%s)", fb_model, client.model, exc)
+                    fallback = LLMClient(provider="gemini", model=fb_model, api_key=client.api_key, use_server_key=client.use_server_key, from_job=True)
+                    return fallback.ask_json(prompt, q_parts, max_tokens=16384, timeout=120, thinking_level="low")
+                raise
 
-    parts = [doc_part(z, b) for b in briefs]
-    parts.append({"type": "text", "text": f'The project being checked: report file "{PurePosixPath(report).name}", title "{title}". List the checklist from the brief above.'})
-    checklist, meta = _ask_brief(CHECKLIST_PROMPT, parts)
-    items = [i for i in checklist.get("items", []) if isinstance(i, dict) and str(i.get("text", "")).strip()][:25]
-    if not items:
-        return None
-    numbered = "\n".join(f'{k}. {i["text"]}  [brief: "{i.get("quote") or ""}"]' for k, i in enumerate(items))
-    v_parts = [doc_part(z, report), {"type": "text", "text": f"Other files in the project's ZIP:\n\n{build_context(z, files, report)}\n\nChecklist:\n{numbered}"}]
-    verdicts, meta = _ask_brief(JUDGE_PROMPT, v_parts)
+        parts = [doc_part(z, b) for b in briefs]
+        parts.append({"type": "text", "text": f'The project being checked: report file "{PurePosixPath(report).name}", title "{title}". List the checklist from the brief above.'})
+        checklist, meta = _ask_brief(CHECKLIST_PROMPT, parts)
+        items = [i for i in checklist.get("items", []) if isinstance(i, dict) and str(i.get("text", "")).strip()][:25]
+        if not items:
+            return None
+        numbered = "\n".join(f'{k}. {i["text"]}  [brief: "{i.get("quote") or ""}"]' for k, i in enumerate(items))
+        v_parts = [doc_part(z, report), {"type": "text", "text": f"Other files in the project's ZIP:\n\n{build_context(z, files, report)}\n\nChecklist:\n{numbered}"}]
+        verdicts, meta = _ask_brief(JUDGE_PROMPT, v_parts)
     by_id = {int(v.get("id", -1)): v for v in verdicts.get("items", []) if isinstance(v, dict)}
     out = []
     for k, i in enumerate(items):
@@ -1922,18 +2170,25 @@ class Site:
         while total is None or offset < total:
             headers = {"Range": f"bytes={offset}-{offset + chunk - 1}"}
             r = self.s.get(url, params=params, headers=headers, timeout=600)
-            r.raise_for_status()
-            buf.extend(r.content)
-            if r.status_code != 206:
-                break
-            cr = r.headers.get("Content-Range", "")
-            m = re.match(r"^bytes\s+(\d+)-(\d+)/(\d+)$", cr)
-            if not m:
-                break
-            offset = int(m.group(2)) + 1
-            total = int(m.group(3))
-            if not r.content:
-                break
+            try:
+                r.raise_for_status()
+                buf.extend(r.content)
+                if len(buf) > MAX_ZIP_DOWNLOAD_BYTES:
+                    raise ValueError(f"Project archive exceeds maximum download limit ({human_size(MAX_ZIP_DOWNLOAD_BYTES)}).")
+                if r.status_code != 206:
+                    break
+                cr = r.headers.get("Content-Range", "")
+                m = re.match(r"^bytes\s+(\d+)-(\d+)/(\d+)$", cr)
+                if not m:
+                    break
+                offset = int(m.group(2)) + 1
+                total = int(m.group(3))
+                if total > MAX_ZIP_DOWNLOAD_BYTES:
+                    raise ValueError(f"Project archive exceeds maximum download limit ({human_size(MAX_ZIP_DOWNLOAD_BYTES)}).")
+                if not r.content:
+                    break
+            finally:
+                _close_response(r)
         return bytes(buf)
 
     def progress(self, job: dict, stage: str, label: str, pct: int, detail: str = "", chars: int = 0) -> None:
@@ -1994,30 +2249,24 @@ def build_cover_prompt(data: dict) -> str:
     return COVER_PROMPT_TEMPLATE.format(description=raw)
 
 
-GEMINI_IMAGE_MODELS = (
-    "gemini-2.5-flash-image",
-    "gemini-2.5-flash-image-preview",
-    "gemini-2.0-flash-exp-image-generation",
-)
-
-
 def generate_cover_image(client: LLMClient, data: dict) -> tuple[bytes, str, str] | None:
     """Generate a 2D vector illustration for the project card using configured AI or Pollinations fallback."""
     prompt = build_cover_prompt(data)
 
     if client.provider == "gemini":
-        key = client.api_key or os.environ.get("GEMINI_API_KEY") or read_secret_file("gemini-key.txt")
+        key = client.api_key if client.api_key else ((os.environ.get("GEMINI_API_KEY") or read_secret_file("gemini-key.txt")) if client.use_server_key else None)
         if key:
             candidate_models: list[str] = []
-            if client.model:
+            if client.model and ("image" in client.model.lower() or "imagen" in client.model.lower()):
                 candidate_models.append(client.model)
             for m in GEMINI_IMAGE_MODELS:
                 if m not in candidate_models:
                     candidate_models.append(m)
             for img_model in candidate_models:
                 try:
+                    safe_img_model = quote(_validate_model_id(img_model), safe="._-")
                     if "imagen" in img_model.lower():
-                        url = f"https://generativelanguage.googleapis.com/v1beta/models/{img_model}:predict"
+                        url = f"https://generativelanguage.googleapis.com/v1beta/models/{safe_img_model}:predict"
                         r = requests.post(
                             url,
                             headers={"x-goog-api-key": key},
@@ -2032,7 +2281,7 @@ def generate_cover_image(client: LLMClient, data: dict) -> tuple[bytes, str, str
                         err_hint = re.sub(r"\s+", " ", (r.text or "")).strip()[:160]
                         log.warning("gemini imagen model %s returned HTTP %s (%s)", img_model, r.status_code, err_hint)
                         continue
-                    url = f"https://generativelanguage.googleapis.com/v1beta/models/{img_model}:generateContent"
+                    url = f"https://generativelanguage.googleapis.com/v1beta/models/{safe_img_model}:generateContent"
                     for img_try in range(2):
                         r = requests.post(
                             url,
@@ -2060,45 +2309,50 @@ def generate_cover_image(client: LLMClient, data: dict) -> tuple[bytes, str, str
                     log.debug("gemini image generation unavailable for %s", img_model, exc_info=True)
 
     if client.provider == "openai_compat" and client.base_url and "api.openai.com" in client.base_url.lower():
-        key = client.api_key or os.environ.get("UNFOLD_AI_API_KEY") or read_secret_file("ai-key.txt")
+        key = client.api_key if client.api_key else ((os.environ.get("UNFOLD_AI_API_KEY") or read_secret_file("ai-key.txt")) if (client.use_server_key and not client.base_url) else None)
         if key:
-            try:
-                r = requests.post(
-                    f"{client.base_url.rstrip('/')}/images/generations",
-                    headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-                    json={"model": "gpt-image-1", "prompt": prompt, "size": "1024x1024", "response_format": "b64_json"},
-                    timeout=60,
-                )
-                if r.ok:
-                    b64 = ((r.json().get("data") or [{}])[0]).get("b64_json")
-                    if b64:
-                        return base64.standard_b64decode(b64), "image/png", prompt
-            except Exception:  # noqa: BLE001
-                log.debug("openai image generation unavailable, trying fallback", exc_info=True)
+            for oa_img_model in OPENAI_IMAGE_MODELS:
+                try:
+                    r = requests.post(
+                        f"{client.base_url.rstrip('/')}/images/generations",
+                        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                        json={"model": oa_img_model, "prompt": prompt, "size": "1024x1024", "response_format": "b64_json"},
+                        timeout=60,
+                    )
+                    if r.ok:
+                        b64 = ((r.json().get("data") or [{}])[0]).get("b64_json")
+                        if b64:
+                            return base64.standard_b64decode(b64), "image/png", prompt
+                except Exception:  # noqa: BLE001
+                    log.debug("openai image generation unavailable for %s", oa_img_model, exc_info=True)
 
-    # AI providers default to Pollinations fallback unless disabled; quick local_rules extract remains offline unless opted in.
+    # Cloud providers default to Pollinations fallback unless disabled; offline providers remain offline unless opted in.
     fallback_flag = os.environ.get("UNFOLD_IMAGE_FALLBACK")
-    fallback_enabled = (fallback_flag == "1") if client.provider == "local_rules" else (fallback_flag != "0")
+    if client.provider in ("local_rules", "ollama"):
+        fallback_enabled = (fallback_flag == "1")
+    else:
+        fallback_enabled = (fallback_flag != "0")
     if fallback_enabled:
-        try:
-            seed = sum(ord(ch) for ch in prompt) % 100000
-            url = f"https://image.pollinations.ai/prompt/{quote(prompt)}?width=1024&height=640&nologo=true&seed={seed}"
-            for fb_try in range(2):
-                r = requests.get(url, timeout=45)
-                ct = (r.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-                if r.ok and ct.startswith("image/") and len(r.content) > 1024:
-                    return r.content, ct, prompt
-                if r.status_code in (402, 429) and fb_try == 0:
-                    m = re.search(r"retry after\s+(\d+)", r.text or "", re.IGNORECASE)
-                    wait_s = int(m.group(1)) if m else 15
-                    if wait_s <= 20:
-                        time.sleep(wait_s + 1)
-                        continue
-                err_hint = re.sub(r"\s+", " ", (r.text or "")).strip()[:160]
-                log.warning("pollinations cover fallback returned HTTP %s (%s)", r.status_code, err_hint)
-                break
-        except Exception:  # noqa: BLE001
-            log.debug("pollinations cover fallback failed", exc_info=True)
+        seed = sum(ord(ch) for ch in prompt) % 100000
+        for fb_model in POLLINATIONS_IMAGE_MODELS:
+            try:
+                url = f"https://image.pollinations.ai/prompt/{quote(prompt)}?model={quote(fb_model)}&width=1024&height=640&nologo=true&enhance=true&seed={seed}"
+                for fb_try in range(2):
+                    r = requests.get(url, timeout=45)
+                    ct = (r.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+                    if r.ok and ct.startswith("image/") and len(r.content) > 1024:
+                        return r.content, ct, prompt
+                    if r.status_code in (402, 429) and fb_try == 0:
+                        m = re.search(r"retry after\s+(\d+)", r.text or "", re.IGNORECASE)
+                        wait_s = int(m.group(1)) if m else 15
+                        if wait_s <= 20:
+                            time.sleep(wait_s + 1)
+                            continue
+                    err_hint = re.sub(r"\s+", " ", (r.text or "")).strip()[:160]
+                    log.warning("pollinations cover fallback (%s) returned HTTP %s (%s)", fb_model, r.status_code, err_hint)
+                    break
+            except Exception:  # noqa: BLE001
+                log.debug("pollinations cover fallback failed for %s", fb_model, exc_info=True)
 
     return None
 
@@ -2106,14 +2360,27 @@ def generate_cover_image(client: LLMClient, data: dict) -> tuple[bytes, str, str
 def handle(site: Site, client: LLMClient, job: dict) -> None:
     active_client = client
     job_ai = job.get("ai")
-    if isinstance(job_ai, dict) and job_ai.get("provider"):
-        active_client = LLMClient(
-            provider=job_ai.get("provider"),
-            model=job_ai.get("model") or None,
-            api_key=job_ai.get("api_key") or None,
-            base_url=job_ai.get("base_url") or None,
-        )
+    try:
+        if isinstance(job_ai, dict) and job_ai.get("provider"):
+            use_server = bool(job_ai.get("use_server_key", job_ai.get("mode") != "byok"))
+            active_client = LLMClient(
+                provider=job_ai.get("provider"),
+                model=job_ai.get("model") or None,
+                api_key=job_ai.get("api_key") or None,
+                base_url=job_ai.get("base_url") or None,
+                use_server_key=use_server,
+                from_job=True,
+            )
+    except Exception as e:  # noqa: BLE001
+        log.exception("invalid job AI configuration")
+        try:
+            site.result(job, {"error": str(e)[:400]})
+        except requests.RequestException:
+            log.warning("failed to report job AI config error")
+        return
+
     log.info("job %s for project %s (provider=%s, model=%s)", job["job_id"], job["project_id"], active_client.provider, active_client.model)
+
     def report_progress(stage: str, label: str, pct: int, detail: str = "", chars: int = 0) -> None:
         site.progress(job, stage, label, pct, detail, chars)
 
@@ -2126,15 +2393,19 @@ def handle(site: Site, client: LLMClient, job: dict) -> None:
             report_progress("downloading", "Downloading project ZIP…", 10, f"{len(job.get('files') or [])} files")
             zip_bytes = site.zip(job)
         data, meta = extract_project(active_client, zip_bytes, job["files"], job.get("report"), job["schema"], on_progress=report_progress)
-    except (ValueError, RuntimeError, json.JSONDecodeError, KeyError, zipfile.BadZipFile, requests.RequestException) as e:
+    except Exception as e:  # noqa: BLE001
         log.exception("extraction failed")
-        site.result(job, {"error": str(e)[:400]})
+        try:
+            site.result(job, {"error": str(e)[:400]})
+        except requests.RequestException:
+            log.warning("failed to report extraction failure")
         return
     try:
         report_progress("ai", "Evaluating against assignment brief (0–100)…", 82)
         score = brief_score(active_client, zip_bytes, job["files"], job.get("report"), (data.get("meta") or {}).get("title") or "")
         if score:
-            r = site.s.post(site.route(f"/worker/projects/{job['project_id']}/brief-score"), json=score, timeout=60)
+            score_payload = {**score, "job_id": job["job_id"]}
+            r = site.s.post(site.route(f"/worker/projects/{job['project_id']}/brief-score"), json=score_payload, timeout=60)
             r.raise_for_status()
     except Exception:  # noqa: BLE001
         log.exception("brief check failed (the project is not affected)")
@@ -2146,6 +2417,7 @@ def handle(site: Site, client: LLMClient, job: dict) -> None:
             r = site.s.post(
                 site.route(f"/worker/projects/{job['project_id']}/cover-image"),
                 json={
+                    "job_id": job["job_id"],
                     "image_base64": base64.standard_b64encode(img_bytes).decode("ascii"),
                     "mime_type": mime_type,
                     "prompt": cover_prompt,
@@ -2156,10 +2428,13 @@ def handle(site: Site, client: LLMClient, job: dict) -> None:
             log.info("uploaded AI cover illustration for project %s", job["project_id"])
     except Exception:  # noqa: BLE001
         log.exception("cover illustration failed (the project is not affected)")
-    report_progress("saving", "Validating schema & attaching files…", 95, f"{meta['usage']['output_tokens']} output tokens")
-    res = site.result(job, {"data": data, "meta": meta})
-    log.info("done: %s output tokens, %d schema problems, %d files attached",
-             meta["usage"]["output_tokens"], len(res.get("schema_errors", [])), res.get("attached", 0))
+    try:
+        report_progress("saving", "Validating schema & attaching files…", 95, f"{meta['usage']['output_tokens']} output tokens")
+        res = site.result(job, {"data": data, "meta": meta})
+        log.info("done: %s output tokens, %d schema problems, %d files attached",
+                 meta["usage"]["output_tokens"], len(res.get("schema_errors", [])), res.get("attached", 0))
+    except Exception:  # noqa: BLE001
+        log.exception("failed to submit final extraction result")
 
 
 def default_schema_path() -> str:
@@ -2183,15 +2458,16 @@ def main() -> None:
 
     client = LLMClient(args.provider)
     if args.dry_run:
-        raw = open(args.dry_run, "rb").read()
-        z = zipfile.ZipFile(io.BytesIO(raw))
-        files = []
-        for info in z.infolist():
-            if info.is_dir():
-                continue
-            ext = PurePosixPath(info.filename).suffix.lower().lstrip(".")
-            kind = "report" if ext in ("pdf", "docx", "doc") else "data" if ext in ("csv", "json", "txt", "npy", "mat") else "image" if ext in ("png", "jpg", "jpeg") else "code" if ext in ("py", "m", "md") else "other"
-            files.append({"path": info.filename, "size": info.file_size, "kind": kind, "blocked": False})
+        with open(args.dry_run, "rb") as fh:
+            raw = fh.read()
+        with zipfile.ZipFile(io.BytesIO(raw)) as z:
+            files = []
+            for info in z.infolist():
+                if info.is_dir():
+                    continue
+                ext = PurePosixPath(info.filename).suffix.lower().lstrip(".")
+                kind = "report" if ext in ("pdf", "docx", "doc") else "data" if ext in ("csv", "json", "txt", "npy", "mat") else "image" if ext in ("png", "jpg", "jpeg") else "code" if ext in ("py", "m", "md") else "other"
+                files.append({"path": info.filename, "size": info.file_size, "kind": kind, "blocked": False})
         report = args.report or next((f["path"] for f in files if f["kind"] == "report"), None)
         if client.provider == "local_rules":
             data, _ = local_rules_extract(raw, files, report)
@@ -2210,11 +2486,14 @@ def main() -> None:
     while True:
         try:
             job = site.next_job()
-        except requests.RequestException as e:
+        except Exception as e:  # noqa: BLE001
             log.warning("site unreachable: %s", e)
             job = None
         if job:
-            handle(site, client, job)
+            try:
+                handle(site, client, job)
+            except Exception:  # noqa: BLE001
+                log.exception("unexpected worker error handling job %s", job.get("job_id"))
         if args.once or (args.until_empty and not job):
             return
         if not job:

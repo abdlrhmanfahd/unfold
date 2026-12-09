@@ -47,11 +47,11 @@ class Unfold_CLI {
 	 * @when after_wp_load
 	 */
 	public function import( $args, $assoc ) {
-		$raw    = $this->read( $args[0] );
-		$check  = Unfold_Validator::validate_raw( $raw );
+		$raw     = $this->read( $args[0] );
 		$post_id = isset( $assoc['post_id'] ) ? absint( $assoc['post_id'] ) : 0;
 
 		if ( ! $post_id ) {
+			$check = Unfold_Validator::validate_raw( $raw );
 			if ( $check['errors'] ) {
 				foreach ( $check['errors'] as $e ) {
 					WP_CLI::log( ' - ' . $e );
@@ -85,7 +85,7 @@ class Unfold_CLI {
 	}
 
 	private function read( $file ) {
-		if ( ! is_readable( $file ) ) {
+		if ( ! is_file( $file ) || ! is_readable( $file ) ) {
 			WP_CLI::error( "Cannot read $file" );
 		}
 		return file_get_contents( $file ); // phpcs:ignore WordPress.WP.AlternativeFunctions

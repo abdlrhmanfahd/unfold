@@ -18,7 +18,7 @@
 			cards.forEach( function ( c ) {
 				var keys = [];
 				try { keys = JSON.parse( c.getAttribute( 'data-keywords' ) || '[]' ); } catch {}
-				var hay = c.getAttribute( 'data-search' ) || '';
+				var hay = ( c.getAttribute( 'data-search' ) || '' ).toLowerCase();
 				var ok = ( ! topic || keys.indexOf( topic ) !== -1 ) && ( ! q || hay.indexOf( q ) !== -1 );
 				c.hidden = ! ok;
 				if ( ok ) shown++;

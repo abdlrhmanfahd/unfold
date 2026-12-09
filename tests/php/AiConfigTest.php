@@ -61,6 +61,27 @@ final class AiConfigTest extends TestCase {
 		$cfg3 = Unfold_AI::save_user_config( 42, array( 'clear_key' => true ) );
 		$this->assertFalse( $cfg3['has_key'] );
 		$this->assertSame( '', $cfg3['key_hint'] );
+
+		// Switching providers without a new key clears the previous provider's key.
+		Unfold_AI::save_user_config(
+			42,
+			array(
+				'mode'     => 'byok',
+				'provider' => 'gemini',
+				'model'    => 'gemini-4-hydrogen',
+				'api_key'  => 'demo-gemini-value-9999',
+			)
+		);
+		$cfg4 = Unfold_AI::save_user_config(
+			42,
+			array(
+				'mode'     => 'byok',
+				'provider' => 'anthropic',
+				'model'    => 'claude-sonnet-4-6',
+			)
+		);
+		$this->assertFalse( $cfg4['has_key'] );
+		$this->assertSame( '', $cfg4['key_hint'] );
 	}
 
 	public function test_public_presets_returns_only_enabled_and_omits_keys(): void {
@@ -89,7 +110,7 @@ final class AiConfigTest extends TestCase {
 			array(
 				'mode'     => 'byok',
 				'provider' => 'gemini',
-				'model'    => 'gemini-2.5-pro',
+				'model'    => 'gemini-3.1-pro',
 				'api_key'  => 'demo-student-value-7777',
 			)
 		);
@@ -99,7 +120,7 @@ final class AiConfigTest extends TestCase {
 		$this->assertSame( 'byok', $choice['mode'] );
 		$q = Unfold_AI::resolve_for_job( 101 );
 		$this->assertSame( 'gemini', $q['provider'] );
-		$this->assertSame( 'gemini-2.5-pro', $q['model'] );
+		$this->assertSame( 'gemini-3.1-pro', $q['model'] );
 		$this->assertSame( 'demo-student-value-7777', $q['api_key'] );
 
 		// Fresh user without saved config defaults to Gemini BYOK.
@@ -114,12 +135,14 @@ final class AiConfigTest extends TestCase {
 		$this->assertSame( 'gemini', $p['provider'] );
 		$this->assertSame( 'demo-preset-value-5555', $p['api_key'] );
 
-		// User BYOK.
+		// User BYOK snapshots choice at queue time.
 		Unfold_AI::save_project_choice( 103, array( 'mode' => 'byok' ), 7 );
+		Unfold_AI::save_user_config( 7, array( 'mode' => 'byok', 'provider' => 'ollama', 'model' => 'qwen3:8b' ) );
 		$b = Unfold_AI::resolve_for_job( 103 );
 		$this->assertSame( 'gemini', $b['provider'] );
-		$this->assertSame( 'gemini-2.5-pro', $b['model'] );
-		$this->assertSame( 'demo-student-value-7777', $b['api_key'] );
+		$this->assertSame( 'gemini-3.1-pro', $b['model'] );
+		$this->assertFalse( $b['use_server_key'] );
+		$this->assertSame( '', $b['api_key'] );
 	}
 
 	public function test_curated_models_and_fetch_models_fallback(): void {

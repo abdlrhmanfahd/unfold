@@ -183,17 +183,28 @@
 		const slider = dock.querySelector( '.ufq-slider' ), btn = dock.querySelector( '.ufq-btn' );
 
 		let t = 0, target = 0, autoSpin = true, userZoomed = false, focusSet = null, focusFrom = null, picked = null, pulse = 0;
+		let stageW = 0, stageH = 0, leaderOrigin = null, paused = false, destroyed = false, rafId = 0, ro = null;
 		const parts = {};
 		let three = null;
 
 		function piece( scene, id, obj, ex, delay ) {
 			const p = parts[ id ] || ( parts[ id ] = { pieces: [], mats: [] } );
-			obj.traverse( o => { if ( o.isMesh ) { o.castShadow = true; o.receiveShadow = true; o.userData.hw = id; p.mats.push( o.material ); } } );
+			obj.traverse( o => {
+				if ( o.isMesh ) {
+					o.castShadow = true; o.receiveShadow = true; o.userData.hw = id;
+					if ( ! p.mats.includes( o.material ) ) p.mats.push( o.material );
+				}
+			} );
 			p.pieces.push( { obj, base: obj.position.clone(), ex: new THREE.Vector3( ...( ex || [ 0, 0, 0 ] ) ), delay: delay || 0 } );
 			scene.add( obj );
 		}
 
 		/* ---------- scene ---------- */
+		function updateLeaderOrigin() {
+			if ( ! focusFrom ) { leaderOrigin = null; return; }
+			const sr = stage.getBoundingClientRect(), cr = focusFrom.getBoundingClientRect();
+			leaderOrigin = { x: cr.left - sr.left + cr.width / 2, y: cr.bottom - sr.top };
+		}
 		function init() {
 			const renderer = new THREE.WebGLRenderer( { canvas: cvs, antialias: true, alpha: true } );
 			renderer.setPixelRatio( Math.min( window.devicePixelRatio || 1, 2 ) );
@@ -213,15 +224,26 @@
 			ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add( ground );
 			const grid = new THREE.GridHelper( 24, 48, 0xc5ced8, 0xd6dde3 ); grid.material.transparent = true; grid.material.opacity = .55; grid.position.y = .001; scene.add( grid );
 			buildCar( scene, piece );
-			three = { renderer, scene, camera, controls, ray: new THREE.Raycaster(), baseDist: camera.position.distanceTo( controls.target ), v: new THREE.Vector3() };
-			resize(); new ResizeObserver( resize ).observe( stage );
+			three = {
+				renderer, scene, camera, controls, ray: new THREE.Raycaster(),
+				baseDist: camera.position.distanceTo( controls.target ),
+				v: new THREE.Vector3(), tmp: new THREE.Vector3(), dir: new THREE.Vector3(),
+				up: new THREE.Vector3( 0, 1, 0 ), proj: new THREE.Vector3(),
+			};
+			resize();
+			if ( typeof ResizeObserver !== 'undefined' ) {
+				ro = new ResizeObserver( resize );
+				ro.observe( stage );
+			}
 		}
 		function resize() {
 			if ( ! three ) return;
 			const w = stage.clientWidth, h = stage.clientHeight;
 			if ( ! w || ! h ) return; // Hidden (e.g. a closed overlay): keep the last size.
+			stageW = w; stageH = h;
 			three.renderer.setSize( w, h, false ); three.camera.aspect = w / h; three.camera.fov = w < 600 ? 42 : 32; three.camera.updateProjectionMatrix();
 			leaders.setAttribute( 'viewBox', '0 0 ' + w + ' ' + h );
+			updateLeaderOrigin();
 		}
 		function buildLabels() {
 			Object.keys( HW ).forEach( id => {
@@ -241,7 +263,8 @@
 			}
 		}
 		function placeLabels() {
-			const w = stage.clientWidth, h = stage.clientHeight, show = Math.max( 0, Math.min( 1, ( t - .55 ) / .35 ) ), v = three.v;
+			const w = stageW, h = stageH, show = Math.max( 0, Math.min( 1, ( t - .55 ) / .35 ) ), v = three.v;
+			if ( ! w || ! h ) return;
 			for ( const id in parts ) {
 				const p = parts[ id ]; if ( ! p.label ) continue;
 				if ( id === 'chassis' ) v.set( -.9, .42, 1.05 ); else { const a = ANCHOR[ id ] || [ 0, .3, 0 ]; v.set( a[ 0 ], a[ 1 ], a[ 2 ] ).add( p.pieces[ 0 ].obj.position ); }
@@ -268,9 +291,8 @@
 		}
 		function drawLeaders() {
 			leaders.innerHTML = '';
-			if ( ! focusSet || ! focusFrom || t < .6 ) return;
-			const sr = stage.getBoundingClientRect(), cr = focusFrom.getBoundingClientRect();
-			const x0 = cr.left - sr.left + cr.width / 2, y0 = cr.bottom - sr.top;
+			if ( ! focusSet || ! leaderOrigin || t < .6 ) return;
+			const x0 = leaderOrigin.x, y0 = leaderOrigin.y;
 			focusSet.forEach( id => {
 				const p = parts[ id ]; if ( ! p || p.sx === undefined ) return;
 				const path = document.createElementNS( 'http://www.w3.org/2000/svg', 'path' ), my = ( y0 + p.sy ) / 2;
@@ -283,14 +305,19 @@
 			if ( id && picked === id ) id = null;     // tap again: let go
 			picked = id;
 			if ( id ) { focusSet = new Set( [ id ] ); focusFrom = null; } else { focusSet = null; focusFrom = null; }
+			leaderOrigin = null;
 			if ( opts.onPick ) opts.onPick( id );
 		}
 		function bindPicking() {
 			let down = null;
 			cvs.addEventListener( 'pointerdown', e => { down = [ e.clientX, e.clientY ]; } );
+			cvs.addEventListener( 'pointercancel', () => { down = null; } );
 			cvs.addEventListener( 'pointerup', e => {
-				if ( ! down || Math.hypot( e.clientX - down[ 0 ], e.clientY - down[ 1 ] ) > 6 ) return;
+				const start = down;
+				down = null;
+				if ( ! start || Math.hypot( e.clientX - start[ 0 ], e.clientY - start[ 1 ] ) > 6 ) return;
 				const r = cvs.getBoundingClientRect();
+				if ( ! r.width || ! r.height ) return;
 				three.ray.setFromCamera( { x: ( e.clientX - r.left ) / r.width * 2 - 1, y: -( e.clientY - r.top ) / r.height * 2 + 1 }, three.camera );
 				const hit = three.ray.intersectObjects( three.scene.children, true ).find( h => h.object.userData.hw && h.object.material.opacity > .5 );
 				if ( hit ) { if ( t < .5 ) setTarget( 1 ); pick( hit.object.userData.hw ); } else if ( focusSet ) { pick( null ); }
@@ -303,30 +330,48 @@
 
 		let last = performance.now();
 		function loop( now ) {
+			if ( destroyed || paused ) { rafId = 0; return; }
 			const dt = Math.min( .05, ( now - last ) / 1000 ); last = now;
-			if ( document.hidden || ! stage.clientWidth || ! stage.clientHeight ) { leaders.innerHTML = ''; requestAnimationFrame( loop ); return; } // Not visible: draw nothing.
+			if ( document.hidden || ! stageW || ! stageH ) { leaders.innerHTML = ''; rafId = requestAnimationFrame( loop ); return; } // Not visible: draw nothing.
 			const prev = t;
 			t += ( target - t ) * Math.min( 1, dt * 3.2 ); if ( Math.abs( target - t ) < .0005 ) t = target;
 			if ( prev !== t ) slider.value = t;
 			applyExplode();
 			const c = three.controls;
-			if ( autoSpin ) { const p = three.camera.position.clone().sub( c.target ); p.applyAxisAngle( new THREE.Vector3( 0, 1, 0 ), dt * .18 ); three.camera.position.copy( c.target ).add( p ); }
+			if ( autoSpin ) {
+				const p = three.tmp.copy( three.camera.position ).sub( c.target );
+				p.applyAxisAngle( three.up, dt * .18 );
+				three.camera.position.copy( c.target ).add( p );
+			}
 			c.target.y = 1.0 + t * .95;
 			if ( ! userZoomed ) {
-				const dir = three.camera.position.clone().sub( c.target ), want = three.baseDist * ( ( opts.near || .68 ) + t * .8 ) * ( stage.clientWidth < 600 ? 1.3 : 1 );
-				dir.setLength( dir.length() + ( want - dir.length() ) * Math.min( 1, dt * 3 ) ); three.camera.position.copy( c.target ).add( dir );
+				const dir = three.dir.copy( three.camera.position ).sub( c.target );
+				const want = three.baseDist * ( ( opts.near || .68 ) + t * .8 ) * ( stageW < 600 ? 1.3 : 1 );
+				const curLen = dir.length();
+				if ( curLen > 1e-6 ) {
+					dir.setLength( curLen + ( want - curLen ) * Math.min( 1, dt * 3 ) );
+					three.camera.position.copy( c.target ).add( dir );
+				}
 			}
 			c.update(); applyFocus(); three.renderer.render( three.scene, three.camera ); placeLabels(); drawLeaders();
-			requestAnimationFrame( loop );
+			rafId = requestAnimationFrame( loop );
 		}
 
-		try { init(); buildLabels(); bindPicking(); requestAnimationFrame( loop ); }
+		try { init(); buildLabels(); bindPicking(); rafId = requestAnimationFrame( loop ); }
 		catch { stage.classList.add( 'ufq--nogl' ); dock.hidden = true; }
 
 		return {
-			focus( ids, fromEl ) { picked = null; focusSet = ids && ids.length ? new Set( ids ) : null; focusFrom = fromEl || null; if ( focusSet && t < .5 ) setTarget( 1 ); },
-			clear() { picked = null; focusSet = null; focusFrom = null; },
+			focus( ids, fromEl ) { picked = null; focusSet = ids && ids.length ? new Set( ids ) : null; focusFrom = fromEl || null; updateLeaderOrigin(); if ( focusSet && t < .5 ) setTarget( 1 ); },
+			clear() { picked = null; focusSet = null; focusFrom = null; leaderOrigin = null; },
 			unfold( v ) { setTarget( v ? 1 : 0 ); },
+			pause() { paused = true; if ( rafId ) { cancelAnimationFrame( rafId ); rafId = 0; } },
+			resume() { if ( ! destroyed && paused ) { paused = false; last = performance.now(); resize(); rafId = requestAnimationFrame( loop ); } },
+			destroy() {
+				destroyed = true; paused = true;
+				if ( rafId ) { cancelAnimationFrame( rafId ); rafId = 0; }
+				if ( ro ) { ro.disconnect(); ro = null; }
+				if ( three ) { three.controls.dispose(); three.renderer.dispose(); three = null; }
+			},
 			/** 0 = assembled … 1 = fully unfolded (as shown now). */
 			progress() { return t; },
 			/** Whether a part is picked (its card is open). */
@@ -334,8 +379,8 @@
 			/** Screen position (px in the stage) of a point in the car's space; z < 1 when in front of the camera. */
 			screen( x, y, z ) {
 				if ( ! three ) return null;
-				const v = new THREE.Vector3( x, y, z ).project( three.camera );
-				return { x: ( v.x * .5 + .5 ) * stage.clientWidth, y: ( -v.y * .5 + .5 ) * stage.clientHeight, z: v.z };
+				const v = three.proj.set( x, y, z ).project( three.camera );
+				return { x: ( v.x * .5 + .5 ) * ( stageW || stage.clientWidth ), y: ( -v.y * .5 + .5 ) * ( stageH || stage.clientHeight ), z: v.z };
 			},
 			/** Camera height of the orbit centre, which rises while the car unfolds. */
 			cameraPos() { return three ? three.camera.position.clone() : null; },

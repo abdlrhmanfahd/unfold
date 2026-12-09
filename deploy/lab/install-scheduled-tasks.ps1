@@ -13,6 +13,16 @@ $ErrorActionPreference = 'Stop'
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $TaskNames = @('Unfold-Ollama', 'Unfold-WorldWorker', 'Unfold-ExtractorWorker')
 
+if ($SiteUrl -notmatch '^https?://[A-Za-z0-9.\-:\[\]]+(?:/[^\s"&|^%<>]*)?$') {
+    throw "Invalid SiteUrl: $SiteUrl"
+}
+if ($Provider -and $Provider -notin @('gemini', 'ollama', 'openai_compat', 'local_rules', 'anthropic')) {
+    throw "Invalid Provider: $Provider"
+}
+if ($RepoRoot -match '["&|^%<>]') {
+    throw "Unsafe characters in RepoRoot path: $RepoRoot"
+}
+
 if ($Uninstall) {
     foreach ($name in $TaskNames) {
         if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) {
@@ -33,8 +43,7 @@ function Find-Python([string[]]$Candidates) {
 }
 
 $WorldPy = Find-Python @(
-    (Join-Path $RepoRoot 'workers\world\.venv\Scripts\python.exe'),
-    "$env:LOCALAPPDATA\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Local\unfold-session-export\venv\Scripts\python.exe"
+    (Join-Path $RepoRoot 'workers\world\.venv\Scripts\python.exe')
 )
 $ExtractPy = Find-Python @(
     (Join-Path $RepoRoot 'workers\extractor\.venv\Scripts\python.exe'),

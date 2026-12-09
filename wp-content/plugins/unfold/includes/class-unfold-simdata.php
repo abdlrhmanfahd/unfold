@@ -183,38 +183,57 @@ class Unfold_SimData {
 
 	/** Picks columns from CSV text. Rows with t < 0 are dropped when the first column is time. */
 	private static function columns( $csv, $wanted ) {
-		if ( empty( $wanted ) ) {
+		if ( empty( $wanted ) || ! is_array( $wanted ) ) {
 			return array( 'cols' => array() );
 		}
-		$csv   = preg_replace( '/^\xEF\xBB\xBF/', '', (string) $csv );
-		$lines = preg_split( '/\r\n|\n|\r/', trim( $csv ) );
-		$first = array_shift( $lines );
-		$head  = null !== $first && '' !== $first ? str_getcsv( $first, ',', '"', '' ) : array();
-		$idx   = array();
+		$wanted = array_values( $wanted );
+		$csv    = (string) $csv;
+		if ( 0 === strncmp( $csv, "\xEF\xBB\xBF", 3 ) ) {
+			$csv = substr( $csv, 3 );
+		}
+		$fh = fopen( 'php://temp', 'r+b' ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+		if ( ! $fh ) {
+			return array( 'cols' => array() );
+		}
+		fwrite( $fh, $csv ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+		rewind( $fh );
+		$head = null;
+		while ( false !== ( $line = fgets( $fh ) ) ) {
+			$trimmed = trim( $line );
+			if ( '' !== $trimmed ) {
+				$head = str_getcsv( $trimmed, ',', '"', '' );
+				break;
+			}
+		}
+		$head = is_array( $head ) ? $head : array();
+		$idx  = array();
 		foreach ( $wanted as $c ) {
 			$i = array_search( $c, $head, true );
 			if ( false === $i ) {
+				fclose( $fh ); // phpcs:ignore WordPress.WP.AlternativeFunctions
 				return array( 'error' => sprintf( 'Column "%s" is not in the file.', $c ) );
 			}
 			$idx[ $c ] = $i;
 		}
-		$time  = in_array( $wanted[0], array( 't', 'time', 'time_s' ), true );
-		$rows  = array();
-		foreach ( $lines as $line ) {
-			if ( '' === $line ) {
+		$time = in_array( $wanted[0], array( 't', 'time', 'time_s' ), true );
+		$rows = array();
+		while ( false !== ( $line = fgets( $fh ) ) ) {
+			$trimmed = trim( $line );
+			if ( '' === $trimmed ) {
 				continue;
 			}
-			$r   = str_getcsv( $line, ',', '"', '' );
+			$r   = str_getcsv( $trimmed, ',', '"', '' );
 			$row = array();
 			foreach ( $idx as $c => $i ) {
-				$v       = $r[ $i ] ?? '';
-				$row[]   = is_numeric( $v ) ? (float) $v : null;
+				$v     = $r[ $i ] ?? '';
+				$row[] = is_numeric( $v ) ? (float) $v : null;
 			}
 			if ( $time && ( null === $row[0] || $row[0] < 0 ) ) {
 				continue;
 			}
 			$rows[] = $row;
 		}
+		fclose( $fh ); // phpcs:ignore WordPress.WP.AlternativeFunctions
 		if ( $time ) {
 			$rows = self::longest_run( $rows );
 		}

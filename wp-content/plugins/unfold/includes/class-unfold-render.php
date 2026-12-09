@@ -215,17 +215,26 @@ class Unfold_Render {
 		return $out . '</tbody></table></div>';
 	}
 
+	private static $attachments_cache = array();
+
+	public static function clear_attachments_cache( $post_id = 0 ) {
+		if ( $post_id ) {
+			unset( self::$attachments_cache[ $post_id ] );
+		} else {
+			self::$attachments_cache = array();
+		}
+	}
+
 	/** Attachments uploaded to this project post, keyed by file name. */
 	public static function attachments( $post_id ) {
-		static $cache = array();
-		if ( ! isset( $cache[ $post_id ] ) ) {
-			$cache[ $post_id ] = array();
+		if ( ! isset( self::$attachments_cache[ $post_id ] ) ) {
+			self::$attachments_cache[ $post_id ] = array();
 			foreach ( get_attached_media( '', $post_id ) as $a ) {
 				$name = get_post_meta( $a->ID, '_unfold_source_name', true );
-				$cache[ $post_id ][ $name ? $name : wp_basename( get_attached_file( $a->ID ) ) ] = $a;
+				self::$attachments_cache[ $post_id ][ $name ? $name : wp_basename( get_attached_file( $a->ID ) ) ] = $a;
 			}
 		}
-		return $cache[ $post_id ];
+		return self::$attachments_cache[ $post_id ];
 	}
 
 	/** CSV data files that have an uploaded attachment and can be plotted. */
@@ -544,10 +553,15 @@ class Unfold_Render {
 			return strtolower( trim( preg_replace( '/\s+/', ' ', (string) $s ) ) );
 		};
 		$rows = array();
-		foreach ( $d['goal']['success_criteria'] as $c ) {
-			$rows[ $norm( $c['metric'] ) ] = array( 'metric' => $c['metric'], 'target' => $c, 'result' => null );
+		foreach ( (array) ( $d['goal']['success_criteria'] ?? array() ) as $c ) {
+			if ( is_array( $c ) && isset( $c['metric'] ) ) {
+				$rows[ $norm( $c['metric'] ) ] = array( 'metric' => $c['metric'], 'target' => $c, 'result' => null );
+			}
 		}
-		foreach ( $d['results']['metrics'] as $m ) {
+		foreach ( (array) ( $d['results']['metrics'] ?? array() ) as $m ) {
+			if ( ! is_array( $m ) || ! isset( $m['metric'] ) ) {
+				continue;
+			}
 			$k = $norm( $m['metric'] );
 			if ( ! isset( $rows[ $k ] ) ) {
 				$rows[ $k ] = array( 'metric' => $m['metric'], 'target' => null, 'result' => $m );
@@ -561,9 +575,9 @@ class Unfold_Render {
 	}
 
 	private static function hero( $d ) {
-		$m    = $d['meta'];
-		$p    = $m['platform'];
-		$mode = self::label( 'mode', $p['mode'] );
+		$m    = is_array( $d['meta'] ?? null ) ? $d['meta'] : array();
+		$p    = is_array( $m['platform'] ?? null ) ? $m['platform'] : array();
+		$mode = self::label( 'mode', $p['mode'] ?? null );
 
 		$eyebrow = array();
 		if ( $mode ) {
@@ -574,8 +588,8 @@ class Unfold_Render {
 		$out  = '<header class="uf-hero">';
 		$out .= '<div class="uf-hero-text">';
 		$out .= $eyebrow ? '<p class="uf-eyebrow">' . implode( '<span aria-hidden="true"> · </span>', $eyebrow ) . '</p>' : '';
-		$out .= '<h1 class="uf-title">' . esc_html( $m['title'] ) . '</h1>';
-		$out .= self::has_text( $m['short_description'] ) ? '<p class="uf-lede">' . esc_html( $m['short_description'] ) . '</p>' : '';
+		$out .= '<h1 class="uf-title">' . esc_html( (string) ( $m['title'] ?? '' ) ) . '</h1>';
+		$out .= self::has_text( $m['short_description'] ?? null ) ? '<p class="uf-lede">' . esc_html( $m['short_description'] ) . '</p>' : '';
 		$out .= $credit ? '<p class="uf-byline">' . esc_html( $credit ) . '</p>' : '';
 
 		$out .= '</div>';
@@ -588,8 +602,8 @@ class Unfold_Render {
 				$out .= '<aside class="uf-keyresult" aria-label="' . esc_attr__( 'Key result', 'unfold' ) . '">'
 					. '<p class="uf-keyresult-label">' . esc_html__( 'Key result', 'unfold' ) . '</p>'
 					. '<p class="uf-keyresult-metric">' . esc_html( $r['metric'] ) . '</p>'
-					. '<p class="uf-keyresult-value">' . esc_html( self::num( $res['value']['value'] ) ) . '<span>' . esc_html( (string) $res['unit'] ) . '</span></p>'
-					. ( null !== ( $tgt['target']['value'] ?? null ) ? '<p class="uf-keyresult-target">' . esc_html( sprintf( __( 'Target: %1$s %2$s', 'unfold' ), self::num( $tgt['target']['value'] ), (string) $tgt['unit'] ) ) . '</p>' : '' )
+					. '<p class="uf-keyresult-value">' . esc_html( self::num( $res['value']['value'] ) ) . '<span>' . esc_html( (string) ( $res['unit'] ?? '' ) ) . '</span></p>'
+					. ( null !== ( $tgt['target']['value'] ?? null ) ? '<p class="uf-keyresult-target">' . esc_html( sprintf( __( 'Target: %1$s %2$s', 'unfold' ), self::num( $tgt['target']['value'] ), (string) ( $tgt['unit'] ?? '' ) ) ) . '</p>' : '' )
 					. ( self::has_text( $res['conditions'] ?? null ) ? '<p class="uf-keyresult-cond">' . esc_html( $res['conditions'] ) . '</p>' : '' )
 					. '</aside>';
 				break;
@@ -602,13 +616,13 @@ class Unfold_Render {
 			static function ( $s ) {
 				return esc_html( self::label( 'stack', $s ) );
 			},
-			$p['software_stack']
+			(array) ( $p['software_stack'] ?? array() )
 		);
 		// Publication state is shown by the Workspace / Instructor portal, never on the project page itself.
 		$out .= '<div class="uf-facts">'
-			. '<div><span>' . esc_html__( 'Vehicles', 'unfold' ) . '</span>' . self::tracked( $p['vehicle_count'], null, __( 'Number of vehicles', 'unfold' ) ) . '</div>'
+			. '<div><span>' . esc_html__( 'Vehicles', 'unfold' ) . '</span>' . self::tracked( $p['vehicle_count'] ?? null, null, __( 'Number of vehicles', 'unfold' ) ) . '</div>'
 			. '<div><span>' . esc_html__( 'Software', 'unfold' ) . '</span>' . ( $stack ? implode( ', ', $stack ) : self::missing( __( 'Software', 'unfold' ) ) ) . '</div>'
-			. '<div><span>' . esc_html__( 'Subsystems', 'unfold' ) . '</span>' . esc_html( count( $d['subsystems'] ) ) . '</div>'
+			. '<div><span>' . esc_html__( 'Subsystems', 'unfold' ) . '</span>' . esc_html( count( (array) ( $d['subsystems'] ?? array() ) ) ) . '</div>'
 			. '</div>';
 
 		// Header-level missing text fields.
@@ -643,17 +657,17 @@ class Unfold_Render {
 	}
 
 	private static function goal_section( $d ) {
-		$g    = $d['goal'];
-		$obj  = self::clean_list( $g['objectives'] );
+		$g    = is_array( $d['goal'] ?? null ) ? $d['goal'] : array();
+		$obj  = self::clean_list( $g['objectives'] ?? array() );
 		$body = '<div class="uf-split">';
-		$body .= '<div class="uf-prose"><h3 class="uf-h3">' . esc_html__( 'The problem', 'unfold' ) . '</h3><p>' . self::text( $g['problem_statement'], __( 'Problem statement', 'unfold' ) ) . '</p></div>';
+		$body .= '<div class="uf-prose"><h3 class="uf-h3">' . esc_html__( 'The problem', 'unfold' ) . '</h3><p>' . self::text( $g['problem_statement'] ?? null, __( 'Problem statement', 'unfold' ) ) . '</p></div>';
 		$body .= '<div><h3 class="uf-h3">' . esc_html__( 'Objectives', 'unfold' ) . '</h3>' . ( $obj ? self::list_items( $obj, 'uf-list uf-list--check' ) : '<p>' . self::missing( __( 'Objectives', 'unfold' ) ) . '</p>' ) . '</div>';
 		$body .= '</div>';
 
-		if ( $g['success_criteria'] ) {
+		if ( ! empty( $g['success_criteria'] ) && is_array( $g['success_criteria'] ) ) {
 			$body .= '<h3 class="uf-h3">' . esc_html__( 'What counts as success', 'unfold' ) . '</h3><ul class="uf-criteria">';
 			foreach ( $g['success_criteria'] as $c ) {
-				$body .= '<li><span class="uf-criteria-metric">' . esc_html( $c['metric'] ) . '</span><span class="uf-criteria-target">' . self::tracked( $c['target'], $c['unit'], $c['metric'] . ' target' ) . '</span></li>';
+				$body .= '<li><span class="uf-criteria-metric">' . esc_html( (string) ( $c['metric'] ?? '' ) ) . '</span><span class="uf-criteria-target">' . self::tracked( $c['target'] ?? null, $c['unit'] ?? null, (string) ( $c['metric'] ?? '' ) . ' target' ) . '</span></li>';
 			}
 			$body .= '</ul>';
 		} else {
@@ -664,17 +678,22 @@ class Unfold_Render {
 
 	private static function how_section( $d, $names ) {
 		$nodes = array();
-		foreach ( $d['subsystems'] as $s ) {
-			$nodes[] = array( 'id' => $s['id'], 'name' => $s['name'], 'category' => $s['category'], 'sim' => ! empty( $s['sim']['template'] ) );
+		foreach ( (array) ( $d['subsystems'] ?? array() ) as $s ) {
+			if ( ! is_array( $s ) || empty( $s['id'] ) ) {
+				continue;
+			}
+			$nodes[] = array( 'id' => $s['id'], 'name' => (string) ( $s['name'] ?? $s['id'] ), 'category' => (string) ( $s['category'] ?? 'other' ), 'sim' => ! empty( $s['sim']['template'] ) );
 		}
 		$edges = array();
-		foreach ( $d['connections'] as $c ) {
-			$edges[] = array( 'from' => $c['from'], 'to' => $c['to'], 'signal' => $c['signal'] ?? null );
+		foreach ( (array) ( $d['connections'] ?? array() ) as $c ) {
+			if ( is_array( $c ) && ! empty( $c['from'] ) && ! empty( $c['to'] ) ) {
+				$edges[] = array( 'from' => $c['from'], 'to' => $c['to'], 'signal' => $c['signal'] ?? null );
+			}
 		}
 
 		$text = '<ol class="uf-edges">';
 		foreach ( $edges as $e ) {
-			$text .= '<li><strong>' . esc_html( $names[ $e['from'] ] ) . '</strong> → <strong>' . esc_html( $names[ $e['to'] ] ) . '</strong>'
+			$text .= '<li><strong>' . esc_html( $names[ $e['from'] ] ?? $e['from'] ) . '</strong> → <strong>' . esc_html( $names[ $e['to'] ] ?? $e['to'] ) . '</strong>'
 				. ( $e['signal'] ? ' <span class="uf-signal">(' . esc_html( $e['signal'] ) . ')</span>' : '' ) . '</li>';
 		}
 		$text .= '</ol>';
@@ -687,11 +706,16 @@ class Unfold_Render {
 		// Subsystem tabs.
 		$tabs   = '<div class="uf-tabs" role="tablist" aria-label="' . esc_attr__( 'Subsystems', 'unfold' ) . '">';
 		$panels = '';
-		foreach ( $d['subsystems'] as $i => $s ) {
+		foreach ( array_values( (array) ( $d['subsystems'] ?? array() ) ) as $i => $s ) {
+			if ( ! is_array( $s ) || empty( $s['id'] ) ) {
+				continue;
+			}
 			$id      = $s['id'];
+			$cat     = (string) ( $s['category'] ?? 'other' );
+			$sname   = (string) ( $s['name'] ?? $id );
 			$has_sim = ! empty( $s['sim']['template'] );
 			$tabs   .= '<button type="button" role="tab" class="uf-tab" id="tab-' . esc_attr( $id ) . '" aria-controls="sub-' . esc_attr( $id ) . '" aria-selected="' . ( 0 === $i ? 'true' : 'false' ) . '" data-uf-tab="' . esc_attr( $id ) . '">'
-				. '<span class="uf-tab-cat uf-cat--' . esc_attr( $s['category'] ) . '"></span>' . esc_html( $s['name'] )
+				. '<span class="uf-tab-cat uf-cat--' . esc_attr( $cat ) . '"></span>' . esc_html( $sname )
 				. ( $has_sim ? '<span class="uf-tab-sim">' . esc_html__( 'sim', 'unfold' ) . '</span>' : '' ) . '</button>';
 			$panels .= self::subsystem_panel( $s, $names, 0 === $i );
 		}
@@ -725,21 +749,23 @@ class Unfold_Render {
 	}
 
 	private static function subsystem_panel( $s, $names, $active ) {
-		$id  = $s['id'];
-		$out = '<article class="uf-panel' . ( $active ? ' is-active' : '' ) . '" id="sub-' . esc_attr( $id ) . '" role="tabpanel" aria-labelledby="tab-' . esc_attr( $id ) . '" tabindex="-1">';
-		$out .= '<header class="uf-panel-head"><span class="uf-cat uf-cat--' . esc_attr( $s['category'] ) . '">' . esc_html( self::humanize( $s['category'] ) ) . '</span>'
-			. '<h3 class="uf-panel-title">' . esc_html( $s['name'] ) . '</h3>'
-			. '<dl class="uf-panel-meta"><div><dt>' . esc_html__( 'Method', 'unfold' ) . '</dt><dd>' . self::text( $s['method'], $s['name'] . ' method' ) . '</dd></div>'
-			. '<div><dt>' . esc_html__( 'Runs at', 'unfold' ) . '</dt><dd>' . self::tracked( $s['rate_hz'], 'Hz', $s['name'] . ' update rate' ) . '</dd></div></dl></header>';
+		$id    = (string) ( $s['id'] ?? '' );
+		$cat   = (string) ( $s['category'] ?? 'other' );
+		$sname = (string) ( $s['name'] ?? $id );
+		$out   = '<article class="uf-panel' . ( $active ? ' is-active' : '' ) . '" id="sub-' . esc_attr( $id ) . '" role="tabpanel" aria-labelledby="tab-' . esc_attr( $id ) . '" tabindex="-1">';
+		$out .= '<header class="uf-panel-head"><span class="uf-cat uf-cat--' . esc_attr( $cat ) . '">' . esc_html( self::humanize( $cat ) ) . '</span>'
+			. '<h3 class="uf-panel-title">' . esc_html( $sname ) . '</h3>'
+			. '<dl class="uf-panel-meta"><div><dt>' . esc_html__( 'Method', 'unfold' ) . '</dt><dd>' . self::text( $s['method'] ?? null, $sname . ' method' ) . '</dd></div>'
+			. '<div><dt>' . esc_html__( 'Runs at', 'unfold' ) . '</dt><dd>' . self::tracked( $s['rate_hz'] ?? null, 'Hz', $sname . ' update rate' ) . '</dd></div></dl></header>';
 
-		$out .= '<p class="uf-desc">' . self::text( $s['description'], $s['name'] . ' description' ) . '</p>';
+		$out .= '<p class="uf-desc">' . self::text( $s['description'] ?? null, $sname . ' description' ) . '</p>';
 
 		$out .= '<div class="uf-io-grid">'
-			. '<div><h4 class="uf-h4">' . esc_html__( 'Takes in', 'unfold' ) . '</h4>' . self::io_list( $s['inputs'], 'from', $names, true ) . '</div>'
-			. '<div><h4 class="uf-h4">' . esc_html__( 'Sends out', 'unfold' ) . '</h4>' . self::io_list( $s['outputs'], 'to', $names, false ) . '</div>'
+			. '<div><h4 class="uf-h4">' . esc_html__( 'Takes in', 'unfold' ) . '</h4>' . self::io_list( (array) ( $s['inputs'] ?? array() ), 'from', $names, true ) . '</div>'
+			. '<div><h4 class="uf-h4">' . esc_html__( 'Sends out', 'unfold' ) . '</h4>' . self::io_list( (array) ( $s['outputs'] ?? array() ), 'to', $names, false ) . '</div>'
 			. '</div>';
 
-		if ( $s['equations'] ) {
+		if ( ! empty( $s['equations'] ) && is_array( $s['equations'] ) ) {
 			$out .= '<h4 class="uf-h4">' . esc_html__( 'Equations', 'unfold' ) . '</h4><div class="uf-eqs">';
 			foreach ( $s['equations'] as $eq ) {
 				$out .= '<div class="uf-eq" data-latex="' . esc_attr( $eq ) . '"><code>' . esc_html( $eq ) . '</code></div>';
@@ -747,16 +773,16 @@ class Unfold_Render {
 			$out .= '</div>';
 		}
 
-		if ( $s['parameters'] ) {
+		if ( ! empty( $s['parameters'] ) && is_array( $s['parameters'] ) ) {
 			$out .= '<h4 class="uf-h4">' . esc_html__( 'Parameters', 'unfold' ) . '</h4><dl class="uf-params">';
 			foreach ( $s['parameters'] as $p ) {
-				$out .= '<div><dt>' . esc_html( $p['name'] ) . '</dt><dd>' . self::tracked( $p, $p['unit'] ?? null, $s['name'] . ': ' . $p['name'] ) . '</dd></div>';
+				$out .= '<div><dt>' . esc_html( (string) ( $p['name'] ?? '' ) ) . '</dt><dd>' . self::tracked( $p, $p['unit'] ?? null, $sname . ': ' . ( $p['name'] ?? '' ) ) . '</dd></div>';
 			}
 			$out .= '</dl>';
 		}
 
 		$foot = array();
-		if ( $s['code_files'] ) {
+		if ( ! empty( $s['code_files'] ) && is_array( $s['code_files'] ) ) {
 			$files = array_map(
 				static function ( $f ) {
 					return '<code>' . esc_html( $f ) . '</code>';
@@ -772,13 +798,13 @@ class Unfold_Render {
 	}
 
 	private static function setup_section( $d, $names ) {
-		$e    = $d['environment'];
+		$e    = is_array( $d['environment'] ?? null ) ? $d['environment'] : array();
 		$body = '<div class="uf-split">';
-		$body .= '<div class="uf-prose"><h3 class="uf-h3">' . esc_html__( 'Environment', 'unfold' ) . '</h3><p>' . self::text( $e['scenario'], __( 'Scenario', 'unfold' ) ) . '</p>';
+		$body .= '<div class="uf-prose"><h3 class="uf-h3">' . esc_html__( 'Environment', 'unfold' ) . '</h3><p>' . self::text( $e['scenario'] ?? null, __( 'Scenario', 'unfold' ) ) . '</p>';
 		$facts = array(
-			__( 'Map', 'unfold' )          => self::text( self::label( 'map', $e['map_source'] ), __( 'Map source', 'unfold' ) ),
-			__( 'Obstacles', 'unfold' )    => self::text( self::label( 'obstacles', $e['obstacles'] ), __( 'Obstacles', 'unfold' ) ),
-			__( 'Other agents', 'unfold' ) => self::text( $e['other_agents'], __( 'Other agents', 'unfold' ) ),
+			__( 'Map', 'unfold' )          => self::text( self::label( 'map', $e['map_source'] ?? null ), __( 'Map source', 'unfold' ) ),
+			__( 'Obstacles', 'unfold' )    => self::text( self::label( 'obstacles', $e['obstacles'] ?? null ), __( 'Obstacles', 'unfold' ) ),
+			__( 'Other agents', 'unfold' ) => self::text( $e['other_agents'] ?? null, __( 'Other agents', 'unfold' ) ),
 		);
 		if ( self::has_text( $e['map_file'] ?? null ) ) {
 			$facts[ __( 'Map file', 'unfold' ) ] = '<code>' . esc_html( $e['map_file'] ) . '</code>';
@@ -790,15 +816,16 @@ class Unfold_Render {
 		$body .= '</dl></div>';
 
 		$body .= '<div><h3 class="uf-h3">' . esc_html__( 'Sensors', 'unfold' ) . '</h3>';
-		if ( $d['sensors'] ) {
+		if ( ! empty( $d['sensors'] ) && is_array( $d['sensors'] ) ) {
 			$body .= '<ul class="uf-sensors">';
 			foreach ( $d['sensors'] as $s ) {
 				$users = array();
-				foreach ( $s['used_by'] as $id ) {
+				foreach ( (array) ( $s['used_by'] ?? array() ) as $id ) {
 					$users[] = '<a href="#sub-' . esc_attr( $id ) . '" data-uf-open="' . esc_attr( $id ) . '">' . esc_html( $names[ $id ] ?? $id ) . '</a>';
 				}
-				$body .= '<li><div class="uf-sensor-top"><strong>' . esc_html( self::label( 'sensor', $s['type'] ) ) . '</strong>' . self::tracked( $s['rate_hz'], 'Hz', self::label( 'sensor', $s['type'] ) . ' rate' ) . '</div>'
-					. '<p>' . self::text( $s['purpose'] ) . '</p>'
+				$stype = (string) ( $s['type'] ?? 'sensor' );
+				$body .= '<li><div class="uf-sensor-top"><strong>' . esc_html( self::label( 'sensor', $stype ) ) . '</strong>' . self::tracked( $s['rate_hz'] ?? null, 'Hz', self::label( 'sensor', $stype ) . ' rate' ) . '</div>'
+					. '<p>' . self::text( $s['purpose'] ?? null ) . '</p>'
 					. ( $users ? '<p class="uf-sensor-users">' . esc_html__( 'Used by', 'unfold' ) . ' ' . implode( ', ', $users ) . '</p>' : '' ) . '</li>';
 			}
 			$body .= '</ul>';
@@ -851,8 +878,8 @@ class Unfold_Render {
 		$atts  = self::attachments( $post_id );
 		$csv   = self::csv_sources( $post_id, $d );
 		$plots = '';
-		foreach ( $d['data_files'] as $f ) {
-			if ( isset( $csv[ $f['file'] ] ) ) {
+		foreach ( (array) ( $d['data_files'] ?? array() ) as $f ) {
+			if ( ! empty( $f['file'] ) && isset( $csv[ $f['file'] ] ) ) {
 				$plots .= '<figure class="uf-plot-fig"><div class="uf-plot" data-uf-csv="' . esc_url( $csv[ $f['file'] ] ) . '" data-uf-columns="' . esc_attr( wp_json_encode( $f['columns'] ?? array() ) ) . '"><p class="uf-loading">' . esc_html__( 'Loading data…', 'unfold' ) . '</p></div>'
 					. '<figcaption>' . esc_html( $f['description'] ?? $f['file'] ) . '</figcaption></figure>';
 			}
@@ -860,7 +887,10 @@ class Unfold_Render {
 
 		$media = '';
 		$notes = self::$review ? Unfold_Workflow::media_notes( $post_id, $d ) : array();
-		foreach ( $d['results']['media'] as $item ) {
+		foreach ( (array) ( $d['results']['media'] ?? array() ) as $item ) {
+			if ( empty( $item['file'] ) ) {
+				continue;
+			}
 			if ( ! isset( $atts[ wp_basename( $item['file'] ) ] ) && ! self::$review ) {
 				continue; // Visitors never see a missing figure; the owner sees why in the preview.
 			}
@@ -884,7 +914,7 @@ class Unfold_Render {
 		}
 
 		$files = '';
-		if ( $d['data_files'] ) {
+		if ( ! empty( $d['data_files'] ) && is_array( $d['data_files'] ) ) {
 			$rows = array();
 			foreach ( $d['data_files'] as $f ) {
 				$cols = array();
@@ -914,8 +944,8 @@ class Unfold_Render {
 	}
 
 	private static function limitations_section( $d ) {
-		$lim = self::clean_list( $d['results']['limitations'] );
-		$fut = self::clean_list( $d['results']['future_work'] );
+		$lim = self::clean_list( $d['results']['limitations'] ?? array() );
+		$fut = self::clean_list( $d['results']['future_work'] ?? array() );
 		if ( ! $lim && ! $fut ) {
 			self::missing( __( 'Limitations', 'unfold' ) );
 			return '';
@@ -928,12 +958,12 @@ class Unfold_Render {
 	}
 
 	private static function footer( $d ) {
-		$r   = $d['review'];
+		$r   = is_array( $d['review'] ?? null ) ? $d['review'] : array();
 		$out = '<footer class="uf-foot">';
 		if ( ! empty( $r['instructor_notes'] ) && ! empty( $r['instructor_approved'] ) ) {
 			$out .= '<p><strong>' . esc_html__( 'Instructor notes:', 'unfold' ) . '</strong> ' . esc_html( $r['instructor_notes'] ) . '</p>';
 		}
-		$out .= '<p>' . esc_html( sprintf( __( 'Built from the project report with Unfold (schema v%s).', 'unfold' ), $d['schema_version'] ) )
+		$out .= '<p>' . esc_html( sprintf( __( 'Built from the project report with Unfold (schema v%s).', 'unfold' ), (string) ( $d['schema_version'] ?? '0.2' ) ) )
 			. ( self::has_text( $r['extracted_at'] ?? null ) ? ' ' . esc_html( sprintf( __( 'Extracted %s.', 'unfold' ), $r['extracted_at'] ) ) : '' ) . '</p>';
 		return $out . '</footer>';
 	}
@@ -966,20 +996,20 @@ class Unfold_Render {
 		foreach ( $posts as $p ) {
 			$d = Unfold_Store::get( $p->ID );
 			if ( $d ) {
-				$items[] = array( $p, $d );
+				$items[] = array( $p, $d, self::playable( $d ) );
 			}
 		}
 		// Richer projects (with simulations, then more confirmed content) first.
 		usort(
 			$items,
 			static function ( $a, $b ) {
-				return self::playable( $b[1] ) <=> self::playable( $a[1] );
+				return $b[2] <=> $a[2];
 			}
 		);
 		$items = array_slice( $items, 0, max( 1, (int) $atts['limit'] ) );
 
 		foreach ( $items as $idx => $it ) {
-			list( $p, $d ) = $it;
+			list( $p, $d, $play ) = $it;
 			$m     = $d['meta'];
 			foreach ( $m['keywords'] as $k ) {
 				$keywords[ $k ] = true;
@@ -987,11 +1017,10 @@ class Unfold_Render {
 			$credit = self::credit( $d );
 			$mode   = self::label( 'mode', $m['platform']['mode'] );
 			$stack  = self::label( 'stack', $m['platform']['software_stack'] ?? null );
-			$play   = self::playable( $d );
 			$cover  = self::cover_image( $p->ID, $d );
-			$search = strtolower( $m['title'] . ' ' . $m['short_description'] . ' ' . $credit . ' ' . implode( ' ', $m['keywords'] ) );
+			$search = mb_strtolower( $m['title'] . ' ' . $m['short_description'] . ' ' . $credit . ' ' . implode( ' ', $m['keywords'] ), 'UTF-8' );
 
-			$cards .= '<li class="uf-card" data-order="' . esc_attr( $idx ) . '" data-date="' . esc_attr( (string) get_post_timestamp( $p ) ) . '" data-title="' . esc_attr( strtolower( $m['title'] ) ) . '" data-search="' . esc_attr( $search ) . '" data-keywords="' . esc_attr( wp_json_encode( array_values( $m['keywords'] ) ) ) . '">'
+			$cards .= '<li class="uf-card" data-order="' . esc_attr( $idx ) . '" data-date="' . esc_attr( (string) get_post_timestamp( $p ) ) . '" data-title="' . esc_attr( mb_strtolower( $m['title'], 'UTF-8' ) ) . '" data-search="' . esc_attr( $search ) . '" data-keywords="' . esc_attr( wp_json_encode( array_values( $m['keywords'] ) ) ) . '">'
 				. '<a class="uf-card-link" href="' . esc_url( get_permalink( $p ) ) . '">'
 				. '<div class="uf-card-media">' . ( $cover ? wp_get_attachment_image( $cover, 'medium_large', false, array( 'alt' => '', 'loading' => 'lazy' ) ) : self::auto_picture( $d ) ) . '</div>'
 				. '<div class="uf-card-body">'

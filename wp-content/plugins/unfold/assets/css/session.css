@@ -1,5 +1,5 @@
 /* Recording replay: camera | LiDAR side by side, IMU plot below, one timeline. */
-.ufsr{--ink:#0F1720;--dim:#566270;--line:#DCE2E8;--line2:#C5CED8;--panel:#F5F7F9;--signal:#0B8A7A;--acc:#D9480F;
+.ufsr{--ink:#0F1720;--dim:#566270;--line:#DCE2E8;--line2:#C5CED8;--panel:#F5F7F9;--signal:#087567;--acc:#D9480F;
   font-family:Onest,system-ui,sans-serif;color:var(--ink);display:flex;flex-direction:column;gap:.9rem;margin-block:1.5rem}
 .ufsr-title{margin:0;font-size:1.3rem}
 .ufsr-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:.9rem}

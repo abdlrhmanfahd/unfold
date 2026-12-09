@@ -1,14 +1,29 @@
 # Caddy reverse proxy for hosting Unfold on a computer lab LAN.
 # Usage: caddy run --config deploy/lab/Caddyfile
-# Replace :80 with your lab domain or static LAN IP if using HTTPS.
+# For HTTPS on a lab domain or static LAN IP, replace :80 with your hostname/IP and add `tls internal` (or your CA cert).
 :80 {
-	# Block direct HTTP access to private ZIPs, worker logs, and raw drive outputs.
-	@private path /wp-content/unfold-private/*
-	respond @private 403
+	header {
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		Referrer-Policy "strict-origin-when-cross-origin"
+	}
 
-	# Block public WordPress user enumeration endpoint.
-	@wp_users path /wp-json/wp/v2/users*
+	# Block sensitive directories, dotfiles, database files, worker tokens, configs, and logs (case-insensitive for Windows NTFS).
+	@forbidden_paths {
+		path_regexp forbidden (?i)^/(?:\.|wp-content/(?:database|unfold-private)/|workers/|deploy/|tests/|tools/|sessions/|projects/|extractor/|xmlrpc\.php$|wp-config\.php|readme\.html$|.*\.(?:md|sqlite\d*|db3|log)$)
+	}
+	respond @forbidden_paths 403
+
+	# Block public WordPress user enumeration (both pretty REST and ?rest_route=).
+	@wp_users {
+		path_regexp users (?i)^/wp-json/wp/v2/users
+	}
 	respond @wp_users 403
+
+	@wp_users_query {
+		query rest_route=*wp/v2/users*
+	}
+	respond @wp_users_query 403
 
 	# Forward all other traffic to local WordPress Studio / PHP server.
 	reverse_proxy 127.0.0.1:8881 {

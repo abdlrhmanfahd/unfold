@@ -2,6 +2,15 @@
 ( function () {
 	'use strict';
 	var C = window.UNFOLD_PORTAL;
+	function parseJsonResponse( r ) {
+		return r.text().then( function ( t ) {
+			var j = null;
+			try { j = t ? JSON.parse( t ) : null; } catch {}
+			if ( ! r.ok ) throw new Error( ( j && j.message ) || 'Failed (' + r.status + ')' );
+			return j;
+		} );
+	}
+	function esc( s ) { return String( s == null ? '' : s ).replace( /[&<>"]/g, function ( c ) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ c ]; } ); }
 
 	/* ------------------------------------------------------------------
 	 * Decision form
@@ -21,7 +30,7 @@
 				method: 'POST', credentials: 'same-origin',
 				headers: { 'Content-Type': 'application/json', 'X-WP-Nonce': C.nonce },
 				body: JSON.stringify( { decision: decision, note: note } ),
-			} ).then( function ( r ) { return r.json().then( function ( j ) { if ( ! r.ok ) throw new Error( j.message || 'Failed' ); return j; } ); } )
+			} ).then( parseJsonResponse )
 				.then( function () { msg.textContent = decision === 'approve' ? 'Accepted and published.' : 'Returned with notes.'; setTimeout( function () { location.reload(); }, 700 ); } )
 				.catch( function ( err ) { msg.textContent = err.message; form.querySelectorAll( 'button' ).forEach( function ( b ) { b.disabled = false; } ); } );
 		} );
@@ -42,7 +51,7 @@
 				method: 'POST', credentials: 'same-origin',
 				headers: { 'Content-Type': 'application/json', 'X-WP-Nonce': C.nonce },
 				body: JSON.stringify( { reviewer_id: +assignForm.reviewer_id.value || 0 } ),
-			} ).then( function ( r ) { return r.json().then( function ( j ) { if ( ! r.ok ) throw new Error( j.message || 'Failed' ); return j; } ); } )
+			} ).then( parseJsonResponse )
 				.then( function () { if ( assignMsg ) assignMsg.textContent = 'Reviewer updated.'; setTimeout( function () { location.reload(); }, 500 ); } )
 				.catch( function ( err ) { if ( assignMsg ) assignMsg.textContent = err.message; if ( btn ) btn.disabled = false; } );
 		} );
@@ -63,7 +72,7 @@
 				method: 'POST', credentials: 'same-origin',
 				headers: { 'Content-Type': 'application/json', 'X-WP-Nonce': C.nonce },
 				body: JSON.stringify( { user_id: +sel.getAttribute( 'data-user-id' ), role: sel.value } ),
-			} ).then( function ( r ) { return r.json().then( function ( j ) { if ( ! r.ok ) throw new Error( j.message || 'Failed' ); return j; } ); } )
+			} ).then( parseJsonResponse )
 				.then( function () { prev = sel.value; if ( rmsg ) rmsg.textContent = 'Saved'; setTimeout( function () { location.reload(); }, 400 ); } )
 				.catch( function ( err ) { sel.value = prev; sel.disabled = false; if ( rmsg ) rmsg.textContent = err.message; } );
 		} );
@@ -88,6 +97,7 @@
 		if ( ! Array.isArray( data ) || ! data.length ) return;
 		host.innerHTML = '';
 		var W = host.clientWidth, H = Math.max( 220, Math.min( 320, Math.round( W * 0.36 ) ) );
+		if ( W < 100 ) return;
 		var L = 40, R = W < 520 ? 16 : 110, T = 16, B = 28, w = Math.max( 40, W - L - R ), h = H - T - B;
 		var max = Math.max( 4, Math.max.apply( null, data.map( function ( d ) { return Math.max( d.view, d.sim ); } ) ) );
 		var step = Math.pow( 10, Math.floor( Math.log10( max / 4 ) ) ) || 1;
@@ -134,8 +144,8 @@
 			var px = X( i );
 			cross.setAttribute( 'x1', px ); cross.setAttribute( 'x2', px ); cross.setAttribute( 'visibility', 'visible' );
 			SERIES.forEach( function ( sr, k ) { dots[ k ].setAttribute( 'cx', px ); dots[ k ].setAttribute( 'cy', Y( data[ i ][ sr.key ] ) ); dots[ k ].setAttribute( 'visibility', 'visible' ); } );
-			tip.innerHTML = '<strong>' + fmtDay( data[ i ].date ) + '</strong>' + SERIES.map( function ( sr ) {
-				return '<span><i style="background:' + sr.color + '"></i>' + sr.name + ': ' + data[ i ][ sr.key ] + '</span>';
+			tip.innerHTML = '<strong>' + esc( fmtDay( data[ i ].date ) ) + '</strong>' + SERIES.map( function ( sr ) {
+				return '<span><i style="background:' + esc( sr.color ) + '"></i>' + esc( sr.name ) + ': ' + esc( data[ i ][ sr.key ] ) + '</span>';
 			} ).join( '' );
 			tip.hidden = false;
 			var left = px + 12;
