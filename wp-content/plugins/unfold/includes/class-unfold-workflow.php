@@ -1179,8 +1179,10 @@ PROMPT;
 				$score = static function ( $p ) {
 					$low = strtolower( $p );
 					$s   = 0;
-					$s  += preg_match( '/reference_path|summary|nominal|m01_|cal_|calib|control|config/', $low ) ? -20 : 0;
-					$s  += preg_match( '/(?:^|\/)m(0[2-9]|[1-9]\d)_|attempts/', $low ) ? 15 : 0;
+					$s  += preg_match( '/reference_path|route|waypoints/', $low ) ? -40 : 0;
+					$s  += preg_match( '/m01_[ab]|summary|nominal|calib|p8_config/', $low ) ? -25 : 0;
+					$s  += preg_match( '/control|config/', $low ) ? -10 : 0;
+					$s  += preg_match( '/(?:^|\/)m(0[2-9]|[1-9]\d)_|attempts|\/dev\//', $low ) ? 15 : 0;
 					$s  += preg_match( '/_truth\.csv$/', $low ) ? 8 : 0;
 					return $s;
 				};
@@ -1195,7 +1197,7 @@ PROMPT;
 		if ( $zip_file && class_exists( 'ZipArchive' ) ) {
 			$zip = new ZipArchive();
 			if ( true === $zip->open( $zip_file, ZipArchive::RDONLY ) ) {
-				foreach ( array_slice( $data, 0, 15 ) as $dp ) {
+				foreach ( array_slice( $data, 0, 20 ) as $dp ) {
 					if ( ! preg_match( '/\.(csv|tsv)$/i', $dp ) ) {
 						continue;
 					}
@@ -1225,7 +1227,7 @@ PROMPT;
 		}
 		if ( $data ) {
 			$inv[] = 'Data files (use exact path in data_files[].file and subsystems[].sim.data[].file):';
-			foreach ( array_slice( $data, 0, 15 ) as $dp ) {
+			foreach ( array_slice( $data, 0, 20 ) as $dp ) {
 				$inv[] = '  - ' . $dp . ( isset( $headers[ $dp ] ) ? '  [columns: ' . $headers[ $dp ] . ']' : '' );
 			}
 		}
