@@ -109,15 +109,16 @@ class Unfold_Worlds {
 		$clips  = self::clips( $world_id );
 		$toggle = '';
 		$replay = '';
+		$uid = 'ufw-' . absint( $world_id );
 		if ( $clips ) {
 			$toggle = '<div class="ufw-switch" role="tablist" aria-label="' . esc_attr__( 'View', 'unfold' ) . '">'
-				. '<button type="button" role="tab" data-panel="sim" aria-selected="true">' . esc_html__( '3D simulation', 'unfold' ) . '</button>'
-				. '<button type="button" role="tab" data-panel="replay" aria-selected="false">' . esc_html__( 'Sensor replay', 'unfold' ) . '</button></div>';
-			$replay = '<div class="ufw-panel" data-panel-body="replay" hidden>' . Unfold_Session::shortcode( array( 'id' => $clips[0] ) ) . '</div>';
+				. '<button type="button" role="tab" id="' . esc_attr( $uid ) . '-tab-sim" aria-controls="' . esc_attr( $uid ) . '-panel-sim" data-panel="sim" aria-selected="true" tabindex="0">' . esc_html__( '3D simulation', 'unfold' ) . '</button>'
+				. '<button type="button" role="tab" id="' . esc_attr( $uid ) . '-tab-replay" aria-controls="' . esc_attr( $uid ) . '-panel-replay" data-panel="replay" aria-selected="false" tabindex="-1">' . esc_html__( 'Sensor replay', 'unfold' ) . '</button></div>';
+			$replay = '<div class="ufw-panel" id="' . esc_attr( $uid ) . '-panel-replay" role="tabpanel" aria-labelledby="' . esc_attr( $uid ) . '-tab-replay" data-panel-body="replay" hidden>' . Unfold_Session::shortcode( array( 'id' => $clips[0] ) ) . '</div>';
 		}
-		return '<div class="ufw-page" data-ufw-page>' . $toggle . '<div class="ufw-panel" data-panel-body="sim">'
+		return '<div class="ufw-page" data-ufw-page>' . $toggle . '<div class="ufw-panel" id="' . esc_attr( $uid ) . '-panel-sim"' . ( $clips ? ' role="tabpanel" aria-labelledby="' . esc_attr( $uid ) . '-tab-sim"' : '' ) . ' data-panel-body="sim">'
 			. '<section class="ufw-sim" data-ufw-sim aria-label="' . esc_attr__( '3D simulation', 'unfold' ) . '">'
-			. '<div class="ufw-stage"><div class="ufw-gl"></div>'
+			. '<div class="ufw-stage" tabindex="0" aria-label="' . esc_attr__( '3D world viewport', 'unfold' ) . '"><div class="ufw-gl"></div>'
 			. '<figure class="ufw-inset"><canvas aria-label="' . esc_attr__( 'Front camera', 'unfold' ) . '" role="img"></canvas></figure>'
 			. '<div class="ufw-hud" aria-live="off"><span data-hud="speed">–</span><span data-hud="turn">–</span></div>'
 			. '<div class="ufw-views" role="group" aria-label="' . esc_attr__( 'Camera view', 'unfold' ) . '">'
@@ -140,7 +141,8 @@ class Unfold_Worlds {
 			. '<button type="button" data-pad="left" aria-label="' . esc_attr__( 'Steer left (A or Left arrow)', 'unfold' ) . '">◄</button>'
 			. '<button type="button" data-pad="rev" aria-label="' . esc_attr__( 'Reverse (S or Down arrow)', 'unfold' ) . '">▼</button>'
 			. '<button type="button" data-pad="right" aria-label="' . esc_attr__( 'Steer right (D or Right arrow)', 'unfold' ) . '">►</button>'
-			. '</div><span class="ufw-drivehint">' . esc_html__( 'WASD / Arrows · Space brake · R reset', 'unfold' ) . '</span></div>'
+			. '</div><button type="button" class="ufw-btn ufw-btn--ghost" data-pad="brake" aria-label="' . esc_attr__( 'Brake (Space)', 'unfold' ) . '" style="width:100%;justify-content:center;font-size:12.5px">' . esc_html__( 'Brake', 'unfold' ) . '</button>'
+			. '<span class="ufw-drivehint">' . esc_html__( 'WASD / Arrows · Space brake · R reset', 'unfold' ) . '</span></div>'
 			. '<p class="ufw-status" aria-live="polite">' . esc_html__( 'Loading the world…', 'unfold' ) . '</p></div>'
 			. '<div class="ufw-bar">'
 			. '<span class="ufw-seg ufw-simmode" role="group" aria-label="' . esc_attr__( 'Simulation mode', 'unfold' ) . '">'
@@ -212,12 +214,16 @@ class Unfold_Worlds {
 			$drives = self::drives( $w->ID );
 			$st     = self::stats( $w->ID, $drives );
 			$cover  = self::cover_url( $w->ID, $drives );
+			$placeholder = '<svg viewBox="0 0 320 180" aria-hidden="true"><rect width="320" height="180" fill="#F8FAFC"/><g stroke="#CBD5E1" stroke-width="1"><line x1="40" y1="36" x2="280" y2="36"/><line x1="40" y1="72" x2="280" y2="72"/><line x1="40" y1="108" x2="280" y2="108"/><line x1="40" y1="144" x2="280" y2="144"/><line x1="80" y1="20" x2="80" y2="160"/><line x1="160" y1="20" x2="160" y2="160"/><line x1="240" y1="20" x2="240" y2="160"/></g><path d="M70 130 C110 130, 120 60, 165 65 C210 70, 210 120, 250 105" fill="none" stroke="#087567" stroke-width="3" stroke-linecap="round"/><circle cx="250" cy="105" r="5" fill="#087567"/></svg>';
 			$cards .= '<li class="uf-card ufw-card-world"><a class="uf-card-link" href="' . esc_url( get_permalink( $w ) ) . '">'
-				. '<div class="uf-card-media ufw-card-media">' . ( $cover ? '<img src="' . esc_url( $cover ) . '" alt="" loading="lazy">' : '' ) . '<span class="ufw-card-tag">' . esc_html__( '3D world', 'unfold' ) . '</span></div>'
-				. '<div class="uf-card-body"><h2 class="uf-card-title">' . esc_html( get_the_title( $w ) ) . '</h2>'
+				. '<div class="uf-card-media ufw-card-media">' . ( $cover ? '<img src="' . esc_url( $cover ) . '" alt="" loading="lazy">' : $placeholder ) . '<span class="ufw-card-tag">' . esc_html__( '3D world', 'unfold' ) . '</span></div>'
+				. '<div class="uf-card-body">'
 				. '<p class="uf-card-meta"><span>' . esc_html( sprintf( _n( '%d recording', '%d recordings', $st['recordings'], 'unfold' ), $st['recordings'] ) ) . '</span>'
 				. ( $st['metres'] ? '<span>' . esc_html( sprintf( __( '%s m driven', 'unfold' ), number_format_i18n( $st['metres'] ) ) ) . '</span>' : '' )
-				. ( self::clips( $w->ID ) ? '<span>' . esc_html__( 'Sensor replay', 'unfold' ) . '</span>' : '' ) . '</p></div></a></li>';
+				. ( self::clips( $w->ID ) ? '<span>' . esc_html__( 'Sensor replay', 'unfold' ) . '</span>' : '' ) . '</p>'
+				. '<h2 class="uf-card-title">' . esc_html( get_the_title( $w ) ) . '</h2>'
+				. '<p class="uf-card-kv"><span>' . esc_html__( 'QCar 2 · 3D map', 'unfold' ) . '</span><span class="uf-card-go">' . esc_html__( 'Explore', 'unfold' ) . ' <span aria-hidden="true">→</span></span></p>'
+				. '</div></a></li>';
 		}
 		return '<div class="unfold uf-gallery ufw-worlds">'
 			. ( 'yes' === $atts['heading'] ? '<h2 class="ufw-worlds-title">' . esc_html__( '3D worlds', 'unfold' ) . '</h2>' : '' )

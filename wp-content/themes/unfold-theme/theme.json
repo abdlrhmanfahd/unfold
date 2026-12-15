@@ -106,7 +106,7 @@
 				{
 					"slug": "sans",
 					"name": "Onest",
-					"fontFamily": "Onest, system-ui, -apple-system, \"Segoe UI\", sans-serif",
+					"fontFamily": "Onest, \"Noto Sans Arabic\", \"Geeza Pro\", system-ui, -apple-system, \"Segoe UI\", Tahoma, sans-serif",
 					"fontFace": [
 						{
 							"fontFamily": "Onest",
@@ -245,13 +245,23 @@
 					"letterSpacing": "-0.025em"
 				}
 			},
+			"h3": {
+				"typography": {
+					"lineHeight": "1.25"
+				}
+			},
+			"h4": {
+				"typography": {
+					"lineHeight": "1.25"
+				}
+			},
 			"button": {
 				"color": {
 					"background": "var(--wp--preset--color--ink)",
 					"text": "#FFFFFF"
 				},
 				"border": {
-					"radius": "6px"
+					"radius": "10px"
 				},
 				"typography": {
 					"fontFamily": "var(--wp--preset--font-family--sans)",

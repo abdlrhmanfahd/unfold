@@ -15,6 +15,17 @@
 			},
 		} );
 		card.querySelector( '.uf-qhero-x' ).addEventListener( 'click', function () { car.clear(); card.hidden = true; } );
+		document.addEventListener( 'keydown', function ( e ) {
+			if ( e.key === 'Escape' && ! card.hidden ) {
+				var wasInside = card.contains( document.activeElement );
+				car.clear();
+				card.hidden = true;
+				if ( wasInside ) {
+					var gl = stage.querySelector( '.ufq-gl' );
+					if ( gl ) gl.focus();
+				}
+			}
+		} );
 		halo( stage, car );
 	} );
 
@@ -75,9 +86,12 @@
 				if ( ! hover && ! still ) spin += dt * 0.12;
 				// fade out as the car starts to unfold or a part is picked
 				var want = ( car.progress() < 0.02 && ! car.picked() ) ? 1 : 0;
-				shown += ( want - shown ) * Math.min( 1, dt * 6 );
+				if ( still ) shown = want;
+				else shown += ( want - shown ) * Math.min( 1, dt * 6 );
 				wrap.style.opacity = shown.toFixed( 3 );
 				wrap.style.visibility = shown < 0.02 ? 'hidden' : 'visible';
+				wrap.inert = shown < 0.02;
+				wrap.setAttribute( 'aria-hidden', shown < 0.02 ? 'true' : 'false' );
 				if ( shown > 0.01 ) {
 					var copy = metrics.copy;
 					// up to PER_RING names on one ring; more names add rings, a little wider and higher,
@@ -101,6 +115,18 @@
 						el.style.opacity = over ? 0 : back ? 0.52 : 1;
 						el.style.pointerEvents = over ? 'none' : '';
 						el.style.zIndex = back ? 1 : 3;
+						if ( over || shown < 0.02 ) {
+							el.tabIndex = -1;
+							el.setAttribute( 'aria-hidden', 'true' );
+						} else {
+							el.removeAttribute( 'tabindex' );
+							el.removeAttribute( 'aria-hidden' );
+						}
+					}
+				} else {
+					for ( var j = 0; j < els.length; j++ ) {
+						els[ j ].tabIndex = -1;
+						els[ j ].setAttribute( 'aria-hidden', 'true' );
 					}
 				}
 			}

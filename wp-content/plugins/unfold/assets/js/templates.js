@@ -12,6 +12,8 @@
 	'use strict';
 
 	const esc = s => String( s ).replace( /[&<>"]/g, c => ( { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' } )[ c ] );
+	let uidSeq = 0;
+	const prefReduced = () => typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia( '(prefers-reduced-motion: reduce)' ).matches;
 	const cols = s => Object.values( s.cols || {} );
 	const setOf = s => Object.fromEntries( ( s.set || [] ).map( x => [ x.name, x.value ] ) );
 	function canvas( c, h ) {
@@ -174,55 +176,71 @@
 			const M = this.model( ctx ), EXAG = 20;
 			if ( ! M ) { root.innerHTML = '<p class="ufs-note">This simulation needs the route from the project files.</p>'; return () => {}; }
 			const { C, R, runs, simulate, checks } = M;
+			const uid = 'uf' + ( ++uidSeq ) + '-';
 
 			root.innerHTML = `
 			<div class="ufs">
 				<div class="ufs-ctrls">
-					<div class="ufs-ctl"><label for="pb"><span>Bend the wheels</span><output id="pbv"></output></label><input id="pb" type="range" min="0" max="0.06" step="0.001"></div>
-					<div class="ufs-switch"><b>Software fix</b><button class="ufs-tog" id="pfix" type="button" role="switch" aria-label="Software fix"></button></div>
-					<div class="ufs-ctl" id="pbhW"><label for="pbh"><span>Size of the fix</span><output id="pbhv"></output></label><input id="pbh" type="range" min="0" max="0.06" step="0.0002"></div>
-					<div class="ufs-ctl"><label for="pk"><span>Steering strength</span><output id="pkv"></output></label><input id="pk" type="range" min="0.2" max="3" step="0.1"></div>
-					<div class="ufs-presets" id="pp">
-						${ runs.map( ( r, i ) => `<button type="button" data-p="run${ i }">${ esc( r.label ) }</button>` ).join( '' ) }
-						<button type="button" data-p="perfect">Perfect fix</button><button type="button" data-p="over">Over-correct</button>
-						<button type="button" data-p="stiff">Stiffer steering</button><button type="button" data-p="crash">Bend it a lot</button>
+					<div class="ufs-ctl"><label for="${ uid }pb"><span>Bend the wheels</span><output id="${ uid }pbv"></output></label><input id="${ uid }pb" type="range" min="0" max="0.06" step="0.001"></div>
+					<div class="ufs-switch"><label for="${ uid }pfix" style="font-weight:600;cursor:pointer">Software fix</label><button class="ufs-tog" id="${ uid }pfix" type="button" role="switch" aria-label="Software fix"></button></div>
+					<div class="ufs-ctl" id="${ uid }pbhW"><label for="${ uid }pbh"><span>Size of the fix</span><output id="${ uid }pbhv"></output></label><input id="${ uid }pbh" type="range" min="0" max="0.06" step="0.0002"></div>
+					<div class="ufs-ctl"><label for="${ uid }pk"><span>Steering strength</span><output id="${ uid }pkv"></output></label><input id="${ uid }pk" type="range" min="0.2" max="3" step="0.1"></div>
+					<div class="ufs-presets" id="${ uid }pp">
+						${ runs.map( ( r, i ) => `<button type="button" data-p="run${ i }" aria-pressed="false">${ esc( r.label ) }</button>` ).join( '' ) }
+						<button type="button" data-p="perfect" aria-pressed="false">Perfect fix</button><button type="button" data-p="over" aria-pressed="false">Over-correct</button>
+						<button type="button" data-p="stiff" aria-pressed="false">Stiffer steering</button><button type="button" data-p="crash" aria-pressed="false">Bend it a lot</button>
 					</div>
 				</div>
 				<div class="ufs-view">
-					<div class="ufs-verdict" id="pv" aria-live="polite"><b id="pvn"></b><span id="pv1"></span></div>
-					<div class="ufs-cv"><canvas class="ufs-plot" id="pmap" role="img" aria-label="Top-down map of the route with the simulated car"></canvas><span class="ufs-corner">drift ×${ EXAG }</span></div>
+					<div class="ufs-verdict" id="${ uid }pv" aria-live="polite"><b id="${ uid }pvn"></b><span id="${ uid }pv1"></span></div>
+					<div class="ufs-cv"><div class="ufs-cvh"><h4>Route &amp; drift <span class="ufs-note" style="font-weight:400">(×${ EXAG })</span></h4><button type="button" class="ufp-oncar" id="${ uid }pplay" aria-pressed="true">Pause</button></div><canvas class="ufs-plot" id="${ uid }pmap" role="img" aria-label="Top-down map of the route with the simulated car"></canvas></div>
 					<div class="ufs-cv"><div class="ufs-cvh"><h4>Off the path</h4><div class="ufs-legend"><span><i style="color:#0B8A7A"></i>You</span>
 						${ runs.map( ( r, i ) => `<label><input type="checkbox" data-run="${ i }" checked> <i class="d" style="color:${ r.color }"></i>${ esc( r.label ) }</label>` ).join( '' ) }</div></div>
-						<canvas class="ufs-plot" id="pchart" role="img" aria-label="Distance from the path over time"></canvas></div>
-					<details class="ufs-real"><summary>How real is this?</summary><p id="preal"></p></details>
+						<canvas class="ufs-plot" id="${ uid }pchart" role="img" aria-label="Distance from the path over time"></canvas></div>
+					<details class="ufs-real"><summary>How real is this?</summary><p id="${ uid }preal"></p></details>
 				</div>
 			</div>`;
-			const $ = id => root.querySelector( '#' + id );
+			const $ = id => root.querySelector( '#' + uid + id );
+			const realEl = $( 'preal' );
 
-			$( 'preal' ).textContent = 'Built from the project\'s route, controller, gains, start position and measured speed. Position is perfect and steering instant, so the recorded runs are noisier.'
+			if ( realEl ) realEl.textContent = 'Built from the project\'s route, controller, gains, start position and measured speed. Position is perfect and steering instant, so the recorded runs are noisier.'
 				+ ( checks.length ? ' Replaying the recorded runs: ' + checks.map( c => c.label + ( c.rms === null ? ': no matching points' : ' within ' + ( c.rms * 1000 ).toFixed( 1 ) + ' mm (rms)' ) ).join( ', ' ) + '.' : '' );
 
 			const bb = [ Infinity, Infinity, -Infinity, -Infinity ]; R.forEach( p => { bb[ 0 ] = Math.min( bb[ 0 ], p[ 0 ] ); bb[ 1 ] = Math.min( bb[ 1 ], p[ 1 ] ); bb[ 2 ] = Math.max( bb[ 2 ], p[ 0 ] ); bb[ 3 ] = Math.max( bb[ 3 ], p[ 1 ] ); } );
 			const st = { b: C.b, fix: C.bhat > 0, bhat: C.bhat > 0 ? C.bhat : C.b, k: C.k };
-			let sim = null, tp = 0, raf = 0, last = 0, dirty = true, alive = true;
+			let sim = null, playing = ! prefReduced(), tp = playing ? 0 : C.duration, raf = 0, last = 0, dirty = true, alive = true;
 			const deg = r => ( r * 180 / Math.PI ).toFixed( 2 ) + '°';
+			function syncPlayBtn() {
+				const pb = $( 'pplay' );
+				if ( pb ) { pb.textContent = playing ? 'Pause' : 'Play'; pb.setAttribute( 'aria-pressed', playing ? 'true' : 'false' ); }
+			}
 			function sync() {
 				$( 'pb' ).value = st.b; $( 'pbh' ).value = st.bhat; $( 'pk' ).value = st.k; toggle( $( 'pfix' ), st.fix );
 				$( 'pbv' ).textContent = deg( st.b ); $( 'pbhv' ).textContent = deg( st.bhat ); $( 'pkv' ).textContent = st.k.toFixed( 1 );
 				$( 'pbhW' ).classList.toggle( 'is-off', ! st.fix ); $( 'pbh' ).disabled = ! st.fix; dirty = true;
+				if ( ! playing ) { sim = simulate( st.b, st.fix ? st.bhat : 0, st.k ); verdict(); dirty = false; draw(); }
 			}
 			function preset( n ) {
 				const base = { b: C.b || .02, k: C.k, bhat: C.bhat || C.b || .02 };
 				if ( n.startsWith( 'run' ) ) { const r = runs[ +n.slice( 3 ) ], p = Object.assign( {}, C, r.set ); Object.assign( st, { b: p.b, k: p.k, fix: p.bhat > 0, bhat: p.bhat > 0 ? p.bhat : st.bhat } ); }
 				else Object.assign( st, { perfect: { b: base.b, fix: true, bhat: base.b, k: C.k }, over: { b: base.b, fix: true, bhat: base.b * 2.2, k: C.k }, stiff: { b: base.b, fix: false, k: 3 }, crash: { b: .06, fix: false, k: .2 } }[ n ] );
-				sync(); tp = 0; root.querySelectorAll( '#pp button' ).forEach( b => b.classList.toggle( 'is-on', b.dataset.p === n ) );
+				tp = playing ? 0 : C.duration;
+				root.querySelectorAll( '#' + uid + 'pp button' ).forEach( b => { const on = b.dataset.p === n; b.classList.toggle( 'is-on', on ); b.setAttribute( 'aria-pressed', on ? 'true' : 'false' ); } );
+				sync();
 			}
-			const clr = () => root.querySelectorAll( '#pp button' ).forEach( b => b.classList.remove( 'is-on' ) );
+			const clr = () => root.querySelectorAll( '#' + uid + 'pp button' ).forEach( b => { b.classList.remove( 'is-on' ); b.setAttribute( 'aria-pressed', 'false' ); } );
 			$( 'pb' ).addEventListener( 'input', e => { st.b = +e.target.value; clr(); sync(); } );
 			$( 'pbh' ).addEventListener( 'input', e => { st.bhat = +e.target.value; clr(); sync(); } );
 			$( 'pk' ).addEventListener( 'input', e => { st.k = +e.target.value; clr(); sync(); } );
-			$( 'pfix' ).addEventListener( 'click', () => { st.fix = ! st.fix; clr(); sync(); tp = 0; } );
-			root.querySelectorAll( '#pp button' ).forEach( b => b.addEventListener( 'click', () => preset( b.dataset.p ) ) );
+			$( 'pfix' ).addEventListener( 'click', () => { st.fix = ! st.fix; clr(); tp = playing ? 0 : C.duration; sync(); } );
+			$( 'pplay' ).addEventListener( 'click', () => {
+				playing = ! playing;
+				if ( playing && tp >= C.duration - .05 ) tp = 0;
+				last = 0;
+				syncPlayBtn();
+				draw();
+			} );
+			root.querySelectorAll( '#' + uid + 'pp button' ).forEach( b => b.addEventListener( 'click', () => preset( b.dataset.p ) ) );
 			root.querySelectorAll( '[data-run]' ).forEach( c => c.addEventListener( 'change', draw ) );
 
 			function verdict() {
@@ -280,9 +298,10 @@
 				if ( ! alive ) return;
 				if ( dirty ) { sim = simulate( st.b, st.fix ? st.bhat : 0, st.k ); verdict(); dirty = false; }
 				const dt = last ? Math.min( .05, ( ts - last ) / 1000 ) : 0; last = ts;
-				tp += dt * 3; if ( tp > C.duration ) tp = 0;
+				if ( playing ) { tp += dt * 3; if ( tp > C.duration ) tp = 0; }
 				draw(); raf = requestAnimationFrame( frame );
 			}
+			syncPlayBtn();
 			if ( runs.length ) preset( 'run0' ); else sync();
 			raf = requestAnimationFrame( frame );
 			const ro = new ResizeObserver( () => draw() ); ro.observe( root );
@@ -358,34 +377,35 @@
 		mount( root, ctx ) {
 			try {
 			const { P, VREF, TEND, runs, meas, run, best } = this.model( ctx );
+			const uid = 'uf' + ( ++uidSeq ) + '-';
 			root.innerHTML = `
 			<div class="ufs">
 				<div class="ufs-ctrls">
-					<div class="ufs-ctl"><label for="skp"><span>Push</span><output id="skpv"></output></label><input id="skp" type="range" min="0" max="1" step="0.01"></div>
-					<div class="ufs-ctl"><label for="ski"><span>Memory</span><output id="skiv"></output></label><input id="ski" type="range" min="0" max="8" step="0.1"></div>
-					<div class="ufs-ctl"><label for="su"><span>Motor strength</span><output id="suv"></output></label><input id="su" type="range" min="0.05" max="0.5" step="0.01"></div>
-					<div class="ufs-switch"><b>Anti-windup</b><button class="ufs-tog" id="saw" type="button" role="switch" aria-label="Anti-windup"></button></div>
-					<div class="ufs-switch"><b>Hill</b><button class="ufs-tog" id="shill" type="button" role="switch" aria-label="Hill"></button></div>
-					<div class="ufs-presets" id="sp"><button type="button" data-p="orig">Original tuning</button><button type="button" data-p="wild">Too much memory</button><button type="button" data-p="sleepy">Sleepy</button><button type="button" data-p="windup">Wind-up</button></div>
+					<div class="ufs-ctl"><label for="${ uid }skp"><span>Push</span><output id="${ uid }skpv"></output></label><input id="${ uid }skp" type="range" min="0" max="1" step="0.01"></div>
+					<div class="ufs-ctl"><label for="${ uid }ski"><span>Memory</span><output id="${ uid }skiv"></output></label><input id="${ uid }ski" type="range" min="0" max="8" step="0.1"></div>
+					<div class="ufs-ctl"><label for="${ uid }su"><span>Motor strength</span><output id="${ uid }suv"></output></label><input id="${ uid }su" type="range" min="0.05" max="0.5" step="0.01"></div>
+					<div class="ufs-switch"><label for="${ uid }saw" style="font-weight:600;cursor:pointer">Anti-windup</label><button class="ufs-tog" id="${ uid }saw" type="button" role="switch" aria-label="Anti-windup"></button></div>
+					<div class="ufs-switch"><label for="${ uid }shill" style="font-weight:600;cursor:pointer">Hill</label><button class="ufs-tog" id="${ uid }shill" type="button" role="switch" aria-label="Hill"></button></div>
+					<div class="ufs-presets" id="${ uid }sp"><button type="button" data-p="orig" aria-pressed="false">Original tuning</button><button type="button" data-p="wild" aria-pressed="false">Too much memory</button><button type="button" data-p="sleepy" aria-pressed="false">Sleepy</button><button type="button" data-p="windup" aria-pressed="false">Wind-up</button></div>
 				</div>
 				<div class="ufs-view">
-					<div class="ufs-verdict" id="sv" aria-live="polite"><b id="svn"></b><span id="sv1"></span></div>
-					<div class="ufs-cv"><div class="ufs-cvh"><h4>Speed</h4><div class="ufs-legend"><span><i style="color:#0B8A7A"></i>You</span>${ meas.length ? `<label><input type="checkbox" id="sm" checked> <i class="d" style="color:#D9480F"></i>${ esc( runs[ 0 ].label ) }</label>` : '' }<span><i class="d" style="color:#9AA7B4"></i>${ VREF } m/s</span></div></div><canvas class="ufs-plot" id="sch" role="img" aria-label="Speed over time"></canvas></div>
-					<div class="ufs-cv"><div class="ufs-cvh"><h4>Throttle</h4></div><canvas class="ufs-plot" id="sth" role="img" aria-label="Throttle over time"></canvas></div>
+					<div class="ufs-verdict" id="${ uid }sv" aria-live="polite"><b id="${ uid }svn"></b><span id="${ uid }sv1"></span></div>
+					<div class="ufs-cv"><div class="ufs-cvh"><h4>Speed</h4><div class="ufs-legend"><span><i style="color:#0B8A7A"></i>You</span>${ meas.length ? `<label><input type="checkbox" id="${ uid }sm" checked> <i class="d" style="color:#D9480F"></i>${ esc( runs[ 0 ].label ) }</label>` : '' }<span><i class="d" style="color:#9AA7B4"></i>${ VREF } m/s</span></div></div><canvas class="ufs-plot" id="${ uid }sch" role="img" aria-label="Speed over time"></canvas></div>
+					<div class="ufs-cv"><div class="ufs-cvh"><h4>Throttle (cmd)</h4><div class="ufs-legend"><span><i style="color:#0F1720"></i>Command</span><span><i class="d" style="color:#D9480F"></i>Limit</span></div></div><canvas class="ufs-plot" id="${ uid }sth" role="img" aria-label="Throttle over time"></canvas></div>
 					<details class="ufs-real"><summary>How real is this?</summary><p>${ meas.length ? 'The project\'s controller and gains. The motor\'s response is fitted to the recorded speed (within ' + ( best.err * 1000 ).toFixed( 0 ) + ' mm/s).' : 'The project\'s controller and gains on a typical motor response. No recorded speed was found to fit it to.' }</p></details>
 				</div>
 			</div>`;
-			const $ = id => root.querySelector( '#' + id );
+			const $ = id => root.querySelector( '#' + uid + id );
 			const ORIG = { kp: P.kp, ki: P.ki, umax: P.umax, aw: true, hill: false }, st = Object.assign( {}, ORIG );
 			let r = null, alive = true;
 			function sync() { $( 'skp' ).value = st.kp; $( 'ski' ).value = st.ki; $( 'su' ).value = st.umax; toggle( $( 'saw' ), st.aw ); toggle( $( 'shill' ), st.hill );
 				$( 'skpv' ).textContent = st.kp.toFixed( 2 ); $( 'skiv' ).textContent = st.ki.toFixed( 1 ); $( 'suv' ).textContent = st.umax.toFixed( 2 ); compute(); }
 			function preset( n ) { const m = { orig: ORIG, wild: { kp: P.kp, ki: P.ki * 7, umax: P.umax, aw: true, hill: false }, sleepy: { kp: P.kp * .1, ki: P.ki * .08, umax: P.umax, aw: true, hill: false }, windup: { kp: P.kp, ki: P.ki * 2.5, umax: Math.ceil( VREF / best.K * 1.25 * 100 ) / 100, aw: false, hill: true } };
-				Object.assign( st, m[ n ] ); root.querySelectorAll( '#sp button' ).forEach( b => b.classList.toggle( 'is-on', b.dataset.p === n ) ); sync(); }
-			const clr = () => root.querySelectorAll( '#sp button' ).forEach( b => b.classList.remove( 'is-on' ) );
+				Object.assign( st, m[ n ] ); root.querySelectorAll( '#' + uid + 'sp button' ).forEach( b => { const on = b.dataset.p === n; b.classList.toggle( 'is-on', on ); b.setAttribute( 'aria-pressed', on ? 'true' : 'false' ); } ); sync(); }
+			const clr = () => root.querySelectorAll( '#' + uid + 'sp button' ).forEach( b => { b.classList.remove( 'is-on' ); b.setAttribute( 'aria-pressed', 'false' ); } );
 			[ 'skp', 'ski', 'su' ].forEach( id => $( id ).addEventListener( 'input', e => { st[ { skp: 'kp', ski: 'ki', su: 'umax' }[ id ] ] = +e.target.value; clr(); sync(); } ) );
 			$( 'saw' ).addEventListener( 'click', () => { st.aw = ! st.aw; clr(); sync(); } ); $( 'shill' ).addEventListener( 'click', () => { st.hill = ! st.hill; clr(); sync(); } );
-			root.querySelectorAll( '#sp button' ).forEach( b => b.addEventListener( 'click', () => preset( b.dataset.p ) ) );
+			root.querySelectorAll( '#' + uid + 'sp button' ).forEach( b => b.addEventListener( 'click', () => preset( b.dataset.p ) ) );
 			if ( $( 'sm' ) ) $( 'sm' ).addEventListener( 'change', draw );
 			function compute() {
 				r = run( st.kp, st.ki, st.umax, st.aw, st.hill, best.K, best.tau );
@@ -403,7 +423,8 @@
 				g.clearRect( 0, 0, w, h ); g.font = '11px Onest, sans-serif'; g.fillStyle = '#566270';
 				for ( let k = 0; k <= 4; k++ ) { const v = lo + k * ( hi - lo ) / 4, yy = Math.round( Y( v ) ) + .5; g.strokeStyle = '#E6EBEF'; g.beginPath(); g.moveTo( L, yy ); g.lineTo( L + W, yy ); g.stroke(); g.textAlign = 'right'; g.textBaseline = 'middle'; g.fillText( v.toFixed( 2 ), L - 6, yy ); }
 				for ( let x = 0; x <= TEND; x += 2 ) { g.textAlign = 'center'; g.textBaseline = 'top'; g.fillText( x + ' s', X( x ), T + H + 5 ); }
-				if ( refY !== undefined ) { g.strokeStyle = '#9AA7B4'; g.setLineDash( [ 4, 4 ] ); g.beginPath(); g.moveTo( L, Y( refY ) ); g.lineTo( L + W, Y( refY ) ); g.stroke(); g.setLineDash( [] ); }
+				const refs = Array.isArray( refY ) ? refY : ( refY !== undefined ? [ { y: refY, color: '#9AA7B4' } ] : [] );
+				refs.forEach( rf => { g.strokeStyle = rf.color || '#9AA7B4'; g.setLineDash( [ 4, 4 ] ); g.beginPath(); g.moveTo( L, Y( rf.y ) ); g.lineTo( L + W, Y( rf.y ) ); g.stroke(); g.setLineDash( [] ); } );
 				if ( st.hill ) { g.fillStyle = 'rgba(180,35,24,.07)'; g.fillRect( X( 6 ), T, X( 8 ) - X( 6 ), H ); g.fillStyle = '#B42318'; g.textAlign = 'left'; g.textBaseline = 'top'; g.fillText( 'hill', X( 6 ) + 4, T + 2 ); }
 				g.save(); g.beginPath(); g.rect( L, T, W, H ); g.clip();
 				series.forEach( s => { g.strokeStyle = s.c; g.lineWidth = s.w; g.setLineDash( s.d || [] ); g.beginPath(); s.p.forEach( ( p, i ) => i ? g.lineTo( X( p[ 0 ] ), Y( p[ 1 ] ) ) : g.moveTo( X( p[ 0 ] ), Y( p[ 1 ] ) ) ); g.stroke(); } );
@@ -414,7 +435,8 @@
 				const w = $( 'sch' ).clientWidth, hi = Math.max( VREF * 1.35, ...r.out.map( p => p[ 1 ] ) ) * 1.05;
 				const ser = []; if ( $( 'sm' ) && $( 'sm' ).checked ) ser.push( { p: meas, c: '#D9480F', w: 1.4, d: [ 5, 4 ] } ); ser.push( { p: r.out.map( p => [ p[ 0 ], p[ 1 ] ] ), c: '#0B8A7A', w: 2.6 } );
 				plot( $( 'sch' ), Math.max( 190, Math.min( 250, Math.round( w * .3 ) ) ), ser, 0, Math.ceil( hi * 10 ) / 10, VREF );
-				plot( $( 'sth' ), 120, [ { p: r.out.map( p => [ p[ 0 ], p[ 2 ] ] ), c: '#0F1720', w: 1.8 } ], -.1, Math.max( .5, P.umax * 1.6 ) );
+				const uLim = Math.max( .5, st.umax * 1.25 );
+				plot( $( 'sth' ), 120, [ { p: r.out.map( p => [ p[ 0 ], p[ 2 ] ] ), c: '#0F1720', w: 1.8 } ], Math.min( -.1, -st.umax * 1.25 ), uLim, [ { y: st.umax, color: '#D9480F' }, { y: -st.umax, color: '#D9480F' } ] );
 			}
 			preset( 'orig' );
 			const ro = new ResizeObserver( () => draw() ); ro.observe( root );
@@ -471,29 +493,30 @@
 		mount( root, ctx ) {
 			try {
 				const M = this.model( ctx ), { C, runs, simulate } = M;
+				const uid = 'uf' + ( ++uidSeq ) + '-';
 				root.innerHTML = `
 				<div class="ufs">
 					<div class="ufs-ctrls">
-						<div class="ufs-ctl"><label for="lv"><span>Approach speed</span><output id="lvv"></output></label><input id="lv" type="range" min="0.2" max="1.4" step="0.05"></div>
-						<div class="ufs-ctl"><label for="lds"><span>Safe stop margin</span><output id="ldsv"></output></label><input id="lds" type="range" min="0.15" max="0.9" step="0.05"></div>
-						<div class="ufs-ctl"><label for="llat"><span>Scan + compute delay</span><output id="llatv"></output></label><input id="llat" type="range" min="0" max="0.5" step="0.02"></div>
-						<div class="ufs-ctl"><label for="lno"><span>LiDAR jitter</span><output id="lnov"></output></label><input id="lno" type="range" min="0" max="0.25" step="0.01"></div>
-						<div class="ufs-ctl"><label for="lab"><span>Brake decel</span><output id="labv"></output></label><input id="lab" type="range" min="0.4" max="2.5" step="0.1"></div>
-						<div class="ufs-presets" id="lp">
-							<button type="button" data-p="orig">Project baseline</button><button type="button" data-p="fast">Too fast</button>
-							<button type="button" data-p="lag">High latency</button><button type="button" data-p="noisy">Noisy scan</button>
+						<div class="ufs-ctl"><label for="${ uid }lv"><span>Approach speed</span><output id="${ uid }lvv"></output></label><input id="${ uid }lv" type="range" min="0.2" max="1.4" step="0.05"></div>
+						<div class="ufs-ctl"><label for="${ uid }lds"><span>Safe stop margin</span><output id="${ uid }ldsv"></output></label><input id="${ uid }lds" type="range" min="0.15" max="0.9" step="0.05"></div>
+						<div class="ufs-ctl"><label for="${ uid }llat"><span>Scan + compute delay</span><output id="${ uid }llatv"></output></label><input id="${ uid }llat" type="range" min="0" max="0.5" step="0.02"></div>
+						<div class="ufs-ctl"><label for="${ uid }lno"><span>LiDAR jitter</span><output id="${ uid }lnov"></output></label><input id="${ uid }lno" type="range" min="0" max="0.25" step="0.01"></div>
+						<div class="ufs-ctl"><label for="${ uid }lab"><span>Brake decel</span><output id="${ uid }labv"></output></label><input id="${ uid }lab" type="range" min="0.4" max="2.5" step="0.1"></div>
+						<div class="ufs-presets" id="${ uid }lp">
+							<button type="button" data-p="orig" aria-pressed="false">Project baseline</button><button type="button" data-p="fast" aria-pressed="false">Too fast</button>
+							<button type="button" data-p="lag" aria-pressed="false">High latency</button><button type="button" data-p="noisy" aria-pressed="false">Noisy scan</button>
 						</div>
 					</div>
 					<div class="ufs-view">
-						<div class="ufs-verdict" id="lvbox" aria-live="polite"><b id="lvn"></b><span id="lv1"></span></div>
-						<div class="ufs-cv"><canvas class="ufs-plot" id="lstrip" role="img" aria-label="QCar 2 top-down braking distance to obstacle"></canvas></div>
+						<div class="ufs-verdict" id="${ uid }lvbox" aria-live="polite"><b id="${ uid }lvn"></b><span id="${ uid }lv1"></span></div>
+						<div class="ufs-cv"><canvas class="ufs-plot" id="${ uid }lstrip" role="img" aria-label="QCar 2 top-down braking distance to obstacle"></canvas></div>
 						<div class="ufs-cv"><div class="ufs-cvh"><h4>Obstacle clearance</h4><div class="ufs-legend"><span><i style="color:#0B8A7A"></i>True gap</span><span><i class="d" style="color:#7C3AED"></i>LiDAR reading</span>
 							${ runs.map( ( r, i ) => `<label><input type="checkbox" data-run="${ i }" checked> <i class="d" style="color:${ r.color }"></i>${ esc( r.label ) }</label>` ).join( '' ) }</div></div>
-							<canvas class="ufs-plot" id="lchart" role="img" aria-label="Clearance distance over time"></canvas></div>
+							<canvas class="ufs-plot" id="${ uid }lchart" role="img" aria-label="Clearance distance over time"></canvas></div>
 						<details class="ufs-real"><summary>How real is this?</summary><p>Models QCar 2 RPLiDAR range reading with latency and longitudinal braking kinematics against a stationary obstacle at ${ C.d_obs.toFixed( 2 ) } m.</p></details>
 					</div>
 				</div>`;
-				const $ = id => root.querySelector( '#' + id );
+				const $ = id => root.querySelector( '#' + uid + id );
 				const ORIG = { v: C.v_init, dStop: C.d_stop, latency: C.latency, noise: C.noise, aBrake: C.a_brake }, st = Object.assign( {}, ORIG );
 				let sim = null, alive = true;
 				function compute() {
@@ -513,11 +536,11 @@
 				}
 				function preset( n ) {
 					const m = { orig: ORIG, fast: { v: 1.25, dStop: C.d_stop, latency: C.latency, noise: C.noise, aBrake: 1.0 }, lag: { v: C.v_init, dStop: C.d_stop, latency: .42, noise: .03, aBrake: C.a_brake }, noisy: { v: C.v_init, dStop: C.d_stop, latency: C.latency, noise: .22, aBrake: C.a_brake } };
-					Object.assign( st, m[ n ] ); root.querySelectorAll( '#lp button' ).forEach( b => b.classList.toggle( 'is-on', b.dataset.p === n ) ); sync();
+					Object.assign( st, m[ n ] ); root.querySelectorAll( '#' + uid + 'lp button' ).forEach( b => { const on = b.dataset.p === n; b.classList.toggle( 'is-on', on ); b.setAttribute( 'aria-pressed', on ? 'true' : 'false' ); } ); sync();
 				}
-				const clr = () => root.querySelectorAll( '#lp button' ).forEach( b => b.classList.remove( 'is-on' ) );
+				const clr = () => root.querySelectorAll( '#' + uid + 'lp button' ).forEach( b => { b.classList.remove( 'is-on' ); b.setAttribute( 'aria-pressed', 'false' ); } );
 				[ [ 'lv', 'v' ], [ 'lds', 'dStop' ], [ 'llat', 'latency' ], [ 'lno', 'noise' ], [ 'lab', 'aBrake' ] ].forEach( ( [ id, k ] ) => $( id ).addEventListener( 'input', e => { st[ k ] = +e.target.value; clr(); sync(); } ) );
-				root.querySelectorAll( '#lp button' ).forEach( b => b.addEventListener( 'click', () => preset( b.dataset.p ) ) );
+				root.querySelectorAll( '#' + uid + 'lp button' ).forEach( b => b.addEventListener( 'click', () => preset( b.dataset.p ) ) );
 				root.querySelectorAll( '[data-run]' ).forEach( cb => cb.addEventListener( 'change', draw ) );
 				function draw() {
 					if ( ! alive || ! sim ) return;
@@ -527,8 +550,11 @@
 						g.clearRect( 0, 0, w, 96 );
 						g.fillStyle = '#EDF1F4'; g.fillRect( L, 24, w - L - Rr, 42 );
 						g.strokeStyle = '#9AA7B4'; g.setLineDash( [ 4, 4 ] ); g.beginPath(); g.moveTo( X( st.dStop ), 18 ); g.lineTo( X( st.dStop ), 74 ); g.stroke(); g.setLineDash( [] );
-						g.fillStyle = '#566270'; g.font = '11px Onest, sans-serif'; g.textAlign = 'center'; g.fillText( 'Stop line', X( st.dStop ), 14 );
-						const obsX = X( 0 ); g.fillStyle = '#B42318'; g.fillRect( obsX - 6, 26, 12, 38 ); g.fillText( 'Obstacle', obsX - 10, 82 );
+						g.fillStyle = '#566270'; g.font = '11px Onest, sans-serif'; g.textAlign = 'center';
+						const stopLblX = Math.max( L + 26, Math.min( w - Rr - 26, X( st.dStop ) ) );
+						g.fillText( 'Stop line', stopLblX, 14 );
+						const obsX = X( 0 ); g.fillStyle = '#B42318'; g.fillRect( obsX - 6, 26, 12, 38 );
+						g.textAlign = 'right'; g.fillText( 'Obstacle', w - 8, 82 );
 						const carFront = sim.d[ sim.d.length - 1 ], cx = X( carFront );
 						g.fillStyle = sim.crashed ? '#B42318' : '#0F1720'; g.fillRect( cx - 34, 33, 34, 24 );
 						g.fillStyle = '#12B39C'; g.fillRect( cx - 7, 36, 5, 18 );
@@ -589,27 +615,28 @@
 		mount( root, ctx ) {
 			try {
 				const M = this.model( ctx ), { C, runs, simulate } = M;
+				const uid = 'uf' + ( ++uidSeq ) + '-';
 				root.innerHTML = `
 				<div class="ufs">
 					<div class="ufs-ctrls">
-						<div class="ufs-ctl"><label for="vth"><span>Confidence threshold</span><output id="vthv"></output></label><input id="vth" type="range" min="0.25" max="0.95" step="0.02"></div>
-						<div class="ufs-ctl"><label for="vfr"><span>Confirm frames (vote)</span><output id="vfrv"></output></label><input id="vfr" type="range" min="1" max="10" step="1"></div>
-						<div class="ufs-ctl"><label for="vbl"><span>Motion blur / low light</span><output id="vblv"></output></label><input id="vbl" type="range" min="0" max="0.6" step="0.02"></div>
-						<div class="ufs-ctl"><label for="vfps"><span>Camera FPS</span><output id="vfpsv"></output></label><input id="vfps" type="range" min="5" max="30" step="1"></div>
-						<div class="ufs-presets" id="vp">
-							<button type="button" data-p="orig">Project tuning</button><button type="button" data-p="strict">Strict lock</button>
-							<button type="button" data-p="novote">1-frame (glare)</button><button type="button" data-p="blurry">Heavy blur</button>
+						<div class="ufs-ctl"><label for="${ uid }vth"><span>Confidence threshold</span><output id="${ uid }vthv"></output></label><input id="${ uid }vth" type="range" min="0.25" max="0.95" step="0.02"></div>
+						<div class="ufs-ctl"><label for="${ uid }vfr"><span>Confirm frames (vote)</span><output id="${ uid }vfrv"></output></label><input id="${ uid }vfr" type="range" min="1" max="10" step="1"></div>
+						<div class="ufs-ctl"><label for="${ uid }vbl"><span>Motion blur / low light</span><output id="${ uid }vblv"></output></label><input id="${ uid }vbl" type="range" min="0" max="0.6" step="0.02"></div>
+						<div class="ufs-ctl"><label for="${ uid }vfps"><span>Camera FPS</span><output id="${ uid }vfpsv"></output></label><input id="${ uid }vfps" type="range" min="5" max="30" step="1"></div>
+						<div class="ufs-presets" id="${ uid }vp">
+							<button type="button" data-p="orig" aria-pressed="false">Project tuning</button><button type="button" data-p="strict" aria-pressed="false">Strict lock</button>
+							<button type="button" data-p="novote" aria-pressed="false">1-frame (glare)</button><button type="button" data-p="blurry" aria-pressed="false">Heavy blur</button>
 						</div>
 					</div>
 					<div class="ufs-view">
-						<div class="ufs-verdict" id="vvbox" aria-live="polite"><b id="vvn"></b><span id="vv1"></span></div>
+						<div class="ufs-verdict" id="${ uid }vvbox" aria-live="polite"><b id="${ uid }vvn"></b><span id="${ uid }vv1"></span></div>
 						<div class="ufs-cv"><div class="ufs-cvh"><h4>Detector confidence &amp; voting gate</h4><div class="ufs-legend"><span><i style="color:#0B8A7A"></i>Frame score</span><span><i class="d" style="color:#D9480F"></i>Threshold</span>
 							${ runs.map( ( r, i ) => `<label><input type="checkbox" data-run="${ i }" checked> <i class="d" style="color:${ r.color }"></i>${ esc( r.label ) }</label>` ).join( '' ) }</div></div>
-							<canvas class="ufs-plot" id="vchart" role="img" aria-label="Detection confidence over time"></canvas></div>
+							<canvas class="ufs-plot" id="${ uid }vchart" role="img" aria-label="Detection confidence over time"></canvas></div>
 						<details class="ufs-real"><summary>How real is this?</summary><p>Simulates frame-by-frame confidence around a sign/signal entering view at t = 1.5 s, requiring consecutive frames above threshold before triggering action.</p></details>
 					</div>
 				</div>`;
-				const $ = id => root.querySelector( '#' + id );
+				const $ = id => root.querySelector( '#' + uid + id );
 				const ORIG = { thresh: C.conf_thresh, frames: Math.round( C.confirm_frames ), blur: C.blur, fps: Math.round( C.fps ) }, st = Object.assign( {}, ORIG );
 				let sim = null, alive = true;
 				function compute() {
@@ -632,11 +659,11 @@
 				}
 				function preset( n ) {
 					const m = { orig: ORIG, strict: { thresh: .78, frames: 6, blur: C.blur, fps: ORIG.fps }, novote: { thresh: .45, frames: 1, blur: .08, fps: ORIG.fps }, blurry: { thresh: C.conf_thresh, frames: ORIG.frames, blur: .55, fps: 10 } };
-					Object.assign( st, m[ n ] ); root.querySelectorAll( '#vp button' ).forEach( b => b.classList.toggle( 'is-on', b.dataset.p === n ) ); sync();
+					Object.assign( st, m[ n ] ); root.querySelectorAll( '#' + uid + 'vp button' ).forEach( b => { const on = b.dataset.p === n; b.classList.toggle( 'is-on', on ); b.setAttribute( 'aria-pressed', on ? 'true' : 'false' ); } ); sync();
 				}
-				const clr = () => root.querySelectorAll( '#vp button' ).forEach( b => b.classList.remove( 'is-on' ) );
+				const clr = () => root.querySelectorAll( '#' + uid + 'vp button' ).forEach( b => { b.classList.remove( 'is-on' ); b.setAttribute( 'aria-pressed', 'false' ); } );
 				[ [ 'vth', 'thresh' ], [ 'vfr', 'frames' ], [ 'vbl', 'blur' ], [ 'vfps', 'fps' ] ].forEach( ( [ id, k ] ) => $( id ).addEventListener( 'input', e => { st[ k ] = +e.target.value; clr(); sync(); } ) );
-				root.querySelectorAll( '#vp button' ).forEach( b => b.addEventListener( 'click', () => preset( b.dataset.p ) ) );
+				root.querySelectorAll( '#' + uid + 'vp button' ).forEach( b => b.addEventListener( 'click', () => preset( b.dataset.p ) ) );
 				root.querySelectorAll( '[data-run]' ).forEach( cb => cb.addEventListener( 'change', draw ) );
 				function draw() {
 					if ( ! alive || ! sim ) return;
@@ -698,28 +725,29 @@
 		mount( root, ctx ) {
 			try {
 				const M = this.model( ctx ), { C, runs, simulate } = M;
+				const uid = 'uf' + ( ++uidSeq ) + '-';
 				root.innerHTML = `
 				<div class="ufs">
 					<div class="ufs-ctrls">
-						<div class="ufs-ctl"><label for="lkl"><span>Lookahead distance</span><output id="lklv"></output></label><input id="lkl" type="range" min="0.15" max="1.0" step="0.05"></div>
-						<div class="ufs-ctl"><label for="lkg"><span>Lateral gain</span><output id="lkgv"></output></label><input id="lkg" type="range" min="0.4" max="3.0" step="0.1"></div>
-						<div class="ufs-ctl"><label for="lko"><span>Dashed / occluded lane</span><output id="lkov"></output></label><input id="lko" type="range" min="0" max="0.85" step="0.05"></div>
-						<div class="ufs-ctl"><label for="lkb"><span>Camera mount offset</span><output id="lkbv"></output></label><input id="lkb" type="range" min="-0.12" max="0.12" step="0.01"></div>
-						<div class="ufs-presets" id="lkp">
-							<button type="button" data-p="orig">Baseline</button><button type="button" data-p="short">Short lookahead</button>
-							<button type="button" data-p="occluded">75% occluded</button><button type="button" data-p="crooked">Offset camera</button>
+						<div class="ufs-ctl"><label for="${ uid }lkl"><span>Lookahead distance</span><output id="${ uid }lklv"></output></label><input id="${ uid }lkl" type="range" min="0.15" max="1.0" step="0.05"></div>
+						<div class="ufs-ctl"><label for="${ uid }lkg"><span>Lateral gain</span><output id="${ uid }lkgv"></output></label><input id="${ uid }lkg" type="range" min="0.4" max="3.0" step="0.1"></div>
+						<div class="ufs-ctl"><label for="${ uid }lko"><span>Dashed / occluded lane</span><output id="${ uid }lkov"></output></label><input id="${ uid }lko" type="range" min="0" max="0.85" step="0.05"></div>
+						<div class="ufs-ctl"><label for="${ uid }lkb"><span>Camera mount offset</span><output id="${ uid }lkbv"></output></label><input id="${ uid }lkb" type="range" min="-0.12" max="0.12" step="0.01"></div>
+						<div class="ufs-presets" id="${ uid }lkp">
+							<button type="button" data-p="orig" aria-pressed="false">Baseline</button><button type="button" data-p="short" aria-pressed="false">Short lookahead</button>
+							<button type="button" data-p="occluded" aria-pressed="false">75% occluded</button><button type="button" data-p="crooked" aria-pressed="false">Offset camera</button>
 						</div>
 					</div>
 					<div class="ufs-view">
-						<div class="ufs-verdict" id="lkvbox" aria-live="polite"><b id="lkvn"></b><span id="lkv1"></span></div>
-						<div class="ufs-cv"><canvas class="ufs-plot" id="lkmap" role="img" aria-label="S-curve lane and car trajectory"></canvas></div>
+						<div class="ufs-verdict" id="${ uid }lkvbox" aria-live="polite"><b id="${ uid }lkvn"></b><span id="${ uid }lkv1"></span></div>
+						<div class="ufs-cv"><div class="ufs-cvh"><h4>Track path</h4><div class="ufs-legend"><span><i class="d" style="color:#9AA7B4"></i>Lane center</span><span><i style="color:#0B8A7A"></i>Car path</span></div></div><canvas class="ufs-plot" id="${ uid }lkmap" role="img" aria-label="S-curve lane and car trajectory"></canvas></div>
 						<div class="ufs-cv"><div class="ufs-cvh"><h4>Lane center error</h4><div class="ufs-legend"><span><i style="color:#0B8A7A"></i>Simulated</span>
 							${ runs.map( ( r, i ) => `<label><input type="checkbox" data-run="${ i }" checked> <i class="d" style="color:${ r.color }"></i>${ esc( r.label ) }</label>` ).join( '' ) }</div></div>
-							<canvas class="ufs-plot" id="lkchart" role="img" aria-label="Lateral lane error over time"></canvas></div>
+							<canvas class="ufs-plot" id="${ uid }lkchart" role="img" aria-label="Lateral lane error over time"></canvas></div>
 						<details class="ufs-real"><summary>How real is this?</summary><p>Models pure-pursuit / centroid lane keeping on QCar 2 holding steering across missing lane segments within a ${( C.lane_width * 100 ).toFixed( 0 )} cm wide lane.</p></details>
 					</div>
 				</div>`;
-				const $ = id => root.querySelector( '#' + id );
+				const $ = id => root.querySelector( '#' + uid + id );
 				const ORIG = { look: C.lookahead, kLat: C.k_lat, occl: C.occlusion, bias: C.cam_bias }, st = Object.assign( {}, ORIG );
 				let sim = null, alive = true;
 				function compute() {
@@ -737,20 +765,24 @@
 				}
 				function preset( n ) {
 					const m = { orig: ORIG, short: { look: .18, kLat: 2.6, occl: 0, bias: 0 }, occluded: { look: C.lookahead, kLat: C.k_lat, occl: .75, bias: 0 }, crooked: { look: C.lookahead, kLat: C.k_lat, occl: .1, bias: .1 } };
-					Object.assign( st, m[ n ] ); root.querySelectorAll( '#lkp button' ).forEach( b => b.classList.toggle( 'is-on', b.dataset.p === n ) ); sync();
+					Object.assign( st, m[ n ] ); root.querySelectorAll( '#' + uid + 'lkp button' ).forEach( b => { const on = b.dataset.p === n; b.classList.toggle( 'is-on', on ); b.setAttribute( 'aria-pressed', on ? 'true' : 'false' ); } ); sync();
 				}
-				const clr = () => root.querySelectorAll( '#lkp button' ).forEach( b => b.classList.remove( 'is-on' ) );
+				const clr = () => root.querySelectorAll( '#' + uid + 'lkp button' ).forEach( b => { b.classList.remove( 'is-on' ); b.setAttribute( 'aria-pressed', 'false' ); } );
 				[ [ 'lkl', 'look' ], [ 'lkg', 'kLat' ], [ 'lko', 'occl' ], [ 'lkb', 'bias' ] ].forEach( ( [ id, k ] ) => $( id ).addEventListener( 'input', e => { st[ k ] = +e.target.value; clr(); sync(); } ) );
-				root.querySelectorAll( '#lkp button' ).forEach( b => b.addEventListener( 'click', () => preset( b.dataset.p ) ) );
+				root.querySelectorAll( '#' + uid + 'lkp button' ).forEach( b => b.addEventListener( 'click', () => preset( b.dataset.p ) ) );
 				root.querySelectorAll( '[data-run]' ).forEach( cb => cb.addEventListener( 'change', draw ) );
 				function draw() {
 					if ( ! alive || ! sim ) return;
 					const mc = $( 'lkmap' );
 					if ( ( mc.clientWidth || 0 ) > 60 ) {
-						const { g, w } = canvas( mc, 165 ), pad = 20, maxX = Math.max( 1, sim.lanePts[ sim.lanePts.length - 1 ][ 0 ] );
-						const X = x => pad + x / maxX * ( w - 2 * pad ), Y = y => 82 - y * 130;
-						g.clearRect( 0, 0, w, 165 ); g.lineJoin = 'round';
-						g.strokeStyle = '#E6EBEF'; g.lineWidth = Math.max( 14, C.lane_width * 130 ); g.beginPath();
+						const h = 165, { g, w } = canvas( mc, h ), pad = 20, maxX = Math.max( 1, sim.lanePts[ sim.lanePts.length - 1 ][ 0 ] );
+						let minY = -C.lane_width, maxY = C.lane_width;
+						sim.lanePts.concat( sim.carPts ).forEach( p => { minY = Math.min( minY, p[ 1 ] ); maxY = Math.max( maxY, p[ 1 ] ); } );
+						minY -= C.lane_width * .7; maxY += C.lane_width * .7;
+						const ySpan = Math.max( .4, maxY - minY ), yScale = ( h - 2 * pad ) / ySpan;
+						const X = x => pad + x / maxX * ( w - 2 * pad ), Y = y => h - pad - ( y - minY ) * yScale;
+						g.clearRect( 0, 0, w, h ); g.lineJoin = 'round';
+						g.strokeStyle = '#E6EBEF'; g.lineWidth = Math.max( 10, Math.min( 44, C.lane_width * yScale ) ); g.beginPath();
 						sim.lanePts.forEach( ( p, i ) => ( i ? g.lineTo( X( p[ 0 ] ), Y( p[ 1 ] ) ) : g.moveTo( X( p[ 0 ] ), Y( p[ 1 ] ) ) ) ); g.stroke();
 						g.strokeStyle = '#9AA7B4'; g.lineWidth = 1; g.setLineDash( [ 4, 4 ] ); g.stroke(); g.setLineDash( [] );
 						g.strokeStyle = sim.failT !== null ? '#B42318' : '#0B8A7A'; g.lineWidth = 2.6; g.beginPath();
@@ -828,28 +860,29 @@
 		mount( root, ctx ) {
 			try {
 				const M = this.model( ctx ), { C, runs, simulate } = M;
+				const uid = 'uf' + ( ++uidSeq ) + '-';
 				root.innerHTML = `
 				<div class="ufs">
 					<div class="ufs-ctrls">
-						<div class="ufs-ctl"><label for="esl"><span>Wheel slip</span><output id="eslv"></output></label><input id="esl" type="range" min="0" max="0.35" step="0.01"></div>
-						<div class="ufs-ctl"><label for="ebi"><span>IMU gyro drift</span><output id="ebiv"></output></label><input id="ebi" type="range" min="0" max="0.2" step="0.005"></div>
-						<div class="ufs-ctl"><label for="edr"><span>LiDAR scan dropout</span><output id="edrv"></output></label><input id="edr" type="range" min="0" max="1" step="0.1"></div>
-						<div class="ufs-ctl"><label for="ern"><span>Scan noise R</span><output id="ernv"></output></label><input id="ern" type="range" min="0.01" max="0.25" step="0.01"></div>
-						<div class="ufs-presets" id="ep">
-							<button type="button" data-p="orig">Fused EKF</button><button type="button" data-p="odom_only">No LiDAR (dead-reckon)</button>
-							<button type="button" data-p="slip">Wet floor slip</button><button type="button" data-p="gyro">Uncalibrated IMU</button>
+						<div class="ufs-ctl"><label for="${ uid }esl"><span>Wheel slip</span><output id="${ uid }eslv"></output></label><input id="${ uid }esl" type="range" min="0" max="0.35" step="0.01"></div>
+						<div class="ufs-ctl"><label for="${ uid }ebi"><span>IMU gyro drift</span><output id="${ uid }ebiv"></output></label><input id="${ uid }ebi" type="range" min="0" max="0.2" step="0.005"></div>
+						<div class="ufs-ctl"><label for="${ uid }edr"><span>LiDAR scan dropout</span><output id="${ uid }edrv"></output></label><input id="${ uid }edr" type="range" min="0" max="1" step="0.1"></div>
+						<div class="ufs-ctl"><label for="${ uid }ern"><span>Scan noise R</span><output id="${ uid }ernv"></output></label><input id="${ uid }ern" type="range" min="0.01" max="0.25" step="0.01"></div>
+						<div class="ufs-presets" id="${ uid }ep">
+							<button type="button" data-p="orig" aria-pressed="false">Fused EKF</button><button type="button" data-p="odom_only" aria-pressed="false">No LiDAR (dead-reckon)</button>
+							<button type="button" data-p="slip" aria-pressed="false">Wet floor slip</button><button type="button" data-p="gyro" aria-pressed="false">Uncalibrated IMU</button>
 						</div>
 					</div>
 					<div class="ufs-view">
-						<div class="ufs-verdict" id="evbox" aria-live="polite"><b id="evn"></b><span id="ev1"></span></div>
-						<div class="ufs-cv"><canvas class="ufs-plot" id="emap" role="img" aria-label="True path vs EKF estimated path"></canvas></div>
+						<div class="ufs-verdict" id="${ uid }evbox" aria-live="polite"><b id="${ uid }evn"></b><span id="${ uid }ev1"></span></div>
+						<div class="ufs-cv"><div class="ufs-cvh"><h4>2D trajectory</h4><div class="ufs-legend"><span><i class="d" style="color:#9AA7B4"></i>True path</span><span><i style="color:#0B8A7A"></i>EKF estimate</span></div></div><canvas class="ufs-plot" id="${ uid }emap" role="img" aria-label="True path vs EKF estimated path"></canvas></div>
 						<div class="ufs-cv"><div class="ufs-cvh"><h4>Position drift</h4><div class="ufs-legend"><span><i style="color:#0B8A7A"></i>Estimated error</span>
 							${ runs.map( ( r, i ) => `<label><input type="checkbox" data-run="${ i }" checked> <i class="d" style="color:${ r.color }"></i>${ esc( r.label ) }</label>` ).join( '' ) }</div></div>
-							<canvas class="ufs-plot" id="echart" role="img" aria-label="Localization error over time"></canvas></div>
+							<canvas class="ufs-plot" id="${ uid }echart" role="img" aria-label="Localization error over time"></canvas></div>
 						<details class="ufs-real"><summary>How real is this?</summary><p>Fuses wheel odometry and IMU prediction with periodic scan corrections along the project route (or default QCar 2 oval track).</p></details>
 					</div>
 				</div>`;
-				const $ = id => root.querySelector( '#' + id );
+				const $ = id => root.querySelector( '#' + uid + id );
 				const ORIG = { slip: C.wheel_slip, bias: C.imu_bias, drop: C.scan_drop, rMeas: C.r_meas }, st = Object.assign( {}, ORIG );
 				let sim = null, alive = true;
 				function compute() {
@@ -867,11 +900,11 @@
 				}
 				function preset( n ) {
 					const m = { orig: ORIG, odom_only: { slip: C.wheel_slip, bias: .04, drop: 1, rMeas: C.r_meas }, slip: { slip: .25, bias: C.imu_bias, drop: .3, rMeas: C.r_meas }, gyro: { slip: C.wheel_slip, bias: .15, drop: .2, rMeas: C.r_meas } };
-					Object.assign( st, m[ n ] ); root.querySelectorAll( '#ep button' ).forEach( b => b.classList.toggle( 'is-on', b.dataset.p === n ) ); sync();
+					Object.assign( st, m[ n ] ); root.querySelectorAll( '#' + uid + 'ep button' ).forEach( b => { const on = b.dataset.p === n; b.classList.toggle( 'is-on', on ); b.setAttribute( 'aria-pressed', on ? 'true' : 'false' ); } ); sync();
 				}
-				const clr = () => root.querySelectorAll( '#ep button' ).forEach( b => b.classList.remove( 'is-on' ) );
+				const clr = () => root.querySelectorAll( '#' + uid + 'ep button' ).forEach( b => { b.classList.remove( 'is-on' ); b.setAttribute( 'aria-pressed', 'false' ); } );
 				[ [ 'esl', 'slip' ], [ 'ebi', 'bias' ], [ 'edr', 'drop' ], [ 'ern', 'rMeas' ] ].forEach( ( [ id, k ] ) => $( id ).addEventListener( 'input', e => { st[ k ] = +e.target.value; clr(); sync(); } ) );
-				root.querySelectorAll( '#ep button' ).forEach( b => b.addEventListener( 'click', () => preset( b.dataset.p ) ) );
+				root.querySelectorAll( '#' + uid + 'ep button' ).forEach( b => b.addEventListener( 'click', () => preset( b.dataset.p ) ) );
 				root.querySelectorAll( '[data-run]' ).forEach( cb => cb.addEventListener( 'change', draw ) );
 				function draw() {
 					if ( ! alive || ! sim ) return;
@@ -884,8 +917,14 @@
 						const X = x => ox + ( x - bb[ 0 ] ) * sc, Y = y => 200 - ( oy + ( y - bb[ 1 ] ) * sc );
 						g.clearRect( 0, 0, w, 200 ); g.strokeStyle = '#9AA7B4'; g.lineWidth = 1.6; g.setLineDash( [ 4, 4 ] );
 						g.beginPath(); sim.tPts.forEach( ( p, i ) => ( i ? g.lineTo( X( p[ 0 ] ), Y( p[ 1 ] ) ) : g.moveTo( X( p[ 0 ] ), Y( p[ 1 ] ) ) ) ); g.stroke(); g.setLineDash( [] );
-						g.strokeStyle = sim.maxE > .25 ? '#B42318' : '#0B8A7A'; g.lineWidth = 2.4;
+						const col = sim.maxE > .25 ? '#B42318' : '#0B8A7A';
+						g.strokeStyle = col; g.lineWidth = 2.4;
 						g.beginPath(); sim.ePts.forEach( ( p, i ) => ( i ? g.lineTo( X( p[ 0 ] ), Y( p[ 1 ] ) ) : g.moveTo( X( p[ 0 ] ), Y( p[ 1 ] ) ) ) ); g.stroke();
+						if ( sim.tPts.length ) {
+							g.fillStyle = '#0F1720'; g.beginPath(); g.arc( X( sim.tPts[ 0 ][ 0 ] ), Y( sim.tPts[ 0 ][ 1 ] ), 4, 0, Math.PI * 2 ); g.fill();
+							const end = sim.ePts[ sim.ePts.length - 1 ];
+							g.strokeStyle = col; g.lineWidth = 2; g.beginPath(); g.arc( X( end[ 0 ] ), Y( end[ 1 ] ), 4.5, 0, Math.PI * 2 ); g.stroke();
+						}
 					}
 					const ser = [ { p: sim.t.map( ( t, i ) => [ t, sim.err[ i ] ] ), c: '#0B8A7A', w: 2.3 } ];
 					root.querySelectorAll( '[data-run]' ).forEach( cb => { if ( cb.checked ) { const r = runs[ +cb.dataset.run ]; ser.push( { p: r.pts, c: r.color, w: 1.4, d: [ 5, 4 ] } ); } } );
@@ -951,29 +990,30 @@
 		mount( root, ctx ) {
 			try {
 				const M = this.model( ctx ), { C, runs, simulate } = M;
+				const uid = 'uf' + ( ++uidSeq ) + '-';
 				const ST_COL = { CRUISE: '#0B8A7A', APPROACH: '#1570EF', BRAKE: '#D97706', STOP_HOLD: '#7C3AED', CLEAR: '#067647' };
 				root.innerHTML = `
 				<div class="ufs">
 					<div class="ufs-ctrls">
-						<div class="ufs-ctl"><label for="fv"><span>Approach speed</span><output id="fvv"></output></label><input id="fv" type="range" min="0.2" max="1.2" step="0.05"></div>
-						<div class="ufs-ctl"><label for="fhold"><span>Stop-sign hold time</span><output id="fholdv"></output></label><input id="fhold" type="range" min="0" max="5.0" step="0.2"></div>
-						<div class="ufs-ctl"><label for="fdel"><span>Sign/light delay</span><output id="fdelv"></output></label><input id="fdel" type="range" min="0" max="0.8" step="0.05"></div>
-						<div class="ufs-ctl"><label for="fab"><span>Brake decel</span><output id="fabv"></output></label><input id="fab" type="range" min="0.5" max="2.5" step="0.1"></div>
-						<div class="ufs-presets" id="fp">
-							<button type="button" data-p="orig">Compliant stop</button><button type="button" data-p="rolling">Rolling stop</button>
-							<button type="button" data-p="late">Late sign read</button><button type="button" data-p="fast">Speeding</button>
+						<div class="ufs-ctl"><label for="${ uid }fv"><span>Approach speed</span><output id="${ uid }fvv"></output></label><input id="${ uid }fv" type="range" min="0.2" max="1.2" step="0.05"></div>
+						<div class="ufs-ctl"><label for="${ uid }fhold"><span>Stop-sign hold time</span><output id="${ uid }fholdv"></output></label><input id="${ uid }fhold" type="range" min="0" max="5.0" step="0.2"></div>
+						<div class="ufs-ctl"><label for="${ uid }fdel"><span>Sign/light delay</span><output id="${ uid }fdelv"></output></label><input id="${ uid }fdel" type="range" min="0" max="0.8" step="0.05"></div>
+						<div class="ufs-ctl"><label for="${ uid }fab"><span>Brake decel</span><output id="${ uid }fabv"></output></label><input id="${ uid }fab" type="range" min="0.5" max="2.5" step="0.1"></div>
+						<div class="ufs-presets" id="${ uid }fp">
+							<button type="button" data-p="orig" aria-pressed="false">Compliant stop</button><button type="button" data-p="rolling" aria-pressed="false">Rolling stop</button>
+							<button type="button" data-p="late" aria-pressed="false">Late sign read</button><button type="button" data-p="fast" aria-pressed="false">Speeding</button>
 						</div>
 					</div>
 					<div class="ufs-view">
-						<div class="ufs-verdict" id="fvbox" aria-live="polite"><b id="fvn"></b><span id="fv1"></span></div>
-						<div class="ufs-cv"><canvas class="ufs-plot" id="fstates" role="img" aria-label="Intersection state machine timeline"></canvas></div>
+						<div class="ufs-verdict" id="${ uid }fvbox" aria-live="polite"><b id="${ uid }fvn"></b><span id="${ uid }fv1"></span></div>
+						<div class="ufs-cv"><div class="ufs-cvh"><h4>State timeline</h4><div class="ufs-legend">${ Object.entries( ST_COL ).map( ( [ nm, col ] ) => `<span><i style="color:${ col };border-top-width:6px"></i>${ nm }</span>` ).join( '' ) }</div></div><canvas class="ufs-plot" id="${ uid }fstates" role="img" aria-label="Intersection state machine timeline"></canvas></div>
 						<div class="ufs-cv"><div class="ufs-cvh"><h4>Intersection speed profile</h4><div class="ufs-legend"><span><i style="color:#0B8A7A"></i>Simulated</span>
 							${ runs.map( ( r, i ) => `<label><input type="checkbox" data-run="${ i }" checked> <i class="d" style="color:${ r.color }"></i>${ esc( r.label ) }</label>` ).join( '' ) }</div></div>
-							<canvas class="ufs-plot" id="fchart" role="img" aria-label="Vehicle speed through intersection"></canvas></div>
+							<canvas class="ufs-plot" id="${ uid }fchart" role="img" aria-label="Vehicle speed through intersection"></canvas></div>
 						<details class="ufs-real"><summary>How real is this?</summary><p>Models QCar 2 finite-state intersection handling approaching a stop line at ${ C.d_stop_line.toFixed( 1 ) } m with a ${ C.red_duration.toFixed( 1 ) } s signal hold window.</p></details>
 					</div>
 				</div>`;
-				const $ = id => root.querySelector( '#' + id );
+				const $ = id => root.querySelector( '#' + uid + id );
 				const ORIG = { v: C.v_approach, hold: C.stop_hold, delay: C.signal_delay, aBrake: C.a_brake }, st = Object.assign( {}, ORIG );
 				let sim = null, alive = true;
 				function compute() {
@@ -1002,21 +1042,24 @@
 				}
 				function preset( n ) {
 					const m = { orig: ORIG, rolling: { v: C.v_approach, hold: 1.0, delay: C.signal_delay, aBrake: C.a_brake }, late: { v: C.v_approach, hold: C.stop_hold, delay: .65, aBrake: C.a_brake }, fast: { v: 1.15, hold: C.stop_hold, delay: .2, aBrake: .9 } };
-					Object.assign( st, m[ n ] ); root.querySelectorAll( '#fp button' ).forEach( b => b.classList.toggle( 'is-on', b.dataset.p === n ) ); sync();
+					Object.assign( st, m[ n ] ); root.querySelectorAll( '#' + uid + 'fp button' ).forEach( b => { const on = b.dataset.p === n; b.classList.toggle( 'is-on', on ); b.setAttribute( 'aria-pressed', on ? 'true' : 'false' ); } ); sync();
 				}
-				const clr = () => root.querySelectorAll( '#fp button' ).forEach( b => b.classList.remove( 'is-on' ) );
+				const clr = () => root.querySelectorAll( '#' + uid + 'fp button' ).forEach( b => { b.classList.remove( 'is-on' ); b.setAttribute( 'aria-pressed', 'false' ); } );
 				[ [ 'fv', 'v' ], [ 'fhold', 'hold' ], [ 'fdel', 'delay' ], [ 'fab', 'aBrake' ] ].forEach( ( [ id, k ] ) => $( id ).addEventListener( 'input', e => { st[ k ] = +e.target.value; clr(); sync(); } ) );
-				root.querySelectorAll( '#fp button' ).forEach( b => b.addEventListener( 'click', () => preset( b.dataset.p ) ) );
+				root.querySelectorAll( '#' + uid + 'fp button' ).forEach( b => b.addEventListener( 'click', () => preset( b.dataset.p ) ) );
 				root.querySelectorAll( '[data-run]' ).forEach( cb => cb.addEventListener( 'change', draw ) );
 				function draw() {
 					if ( ! alive || ! sim ) return;
 					const sc = $( 'fstates' );
 					if ( ( sc.clientWidth || 0 ) > 60 ) {
-						const { g, w } = canvas( sc, 64 ), L = 14, W = w - 2 * L, n = sim.states.length;
-						g.clearRect( 0, 0, w, 64 );
-						sim.states.forEach( ( nm, i ) => { g.fillStyle = ST_COL[ nm ] || '#9AA7B4'; g.fillRect( L + ( i / n ) * W, 14, W / n + 1, 22 ); } );
-						g.font = '11px Onest, sans-serif'; let lx = L;
-						Object.entries( ST_COL ).forEach( ( [ nm, col ] ) => { g.fillStyle = col; g.fillRect( lx, 46, 8, 8 ); g.fillStyle = '#566270'; g.textAlign = 'left'; g.fillText( nm, lx + 12, 54 ); lx += g.measureText( nm ).width + 24; } );
+						const { g, w } = canvas( sc, 44 ), L = 14, W = w - 2 * L, n = sim.states.length;
+						g.clearRect( 0, 0, w, 44 );
+						sim.states.forEach( ( nm, i ) => { g.fillStyle = ST_COL[ nm ] || '#9AA7B4'; g.fillRect( L + ( i / n ) * W, 6, W / n + 1, 20 ); } );
+						g.font = '11px Onest, sans-serif'; g.fillStyle = '#566270'; g.textBaseline = 'top';
+						for ( let x = 0; x <= C.duration; x += 2 ) {
+							g.textAlign = x === 0 ? 'left' : ( x === C.duration ? 'right' : 'center' );
+							g.fillText( x + ' s', L + ( x / C.duration ) * W, 30 );
+						}
 					}
 					const ser = [ { p: sim.t.map( ( t, i ) => [ t, sim.v[ i ] ] ), c: '#0B8A7A', w: 2.3 } ];
 					root.querySelectorAll( '[data-run]' ).forEach( cb => { if ( cb.checked ) { const r = runs[ +cb.dataset.run ]; ser.push( { p: r.pts, c: r.color, w: 1.4, d: [ 5, 4 ] } ); } } );

@@ -8,8 +8,9 @@
 	const root = document.querySelector( '[data-ufw-list]' );
 	if ( ! C || ! root ) return;
 
-	function api( method, path, body, raw ) {
+	function api( method, path, body, raw, signal ) {
 		const opts = { method, credentials: 'same-origin', headers: { 'X-WP-Nonce': C.nonce } };
+		if ( signal ) opts.signal = signal;
 		if ( raw ) { opts.body = body; opts.headers[ 'Content-Type' ] = 'application/octet-stream'; }
 		else if ( body !== undefined ) { opts.body = JSON.stringify( body ); opts.headers[ 'Content-Type' ] = 'application/json'; }
 		return fetch( C.rest + path, opts ).then( r => r.text().then( t => {
@@ -23,7 +24,9 @@
 	const STATE = { queued: 'Waiting', processing: 'Building', ready: 'Ready', failed: 'Failed' };
 	const STAGE = { queued: 'Waiting for the worker', unpacking: 'Unpacking the recording', mapping: 'Building the 3D map', frames: 'Preparing camera frames', scans: 'Preparing LiDAR scans', plan: 'Drawing the floor plan', colour: 'Colouring the map from the camera', '3D model': 'Building the clean 3D model', linking: 'Matching it with the other recordings', merging: 'Merging aligned recordings into one 3D map', placing: 'Placing it in the world', ready: 'Ready' };
 
-	let worlds = [], uploads = {}, workerSeen = C.workerSeen || 0, clockSkew = Date.now() / 1000 - ( Number( C.now ) || Date.now() / 1000 ), loadSeq = 0;
+	let worlds = [], uploads = {}, uploadPct = {}, uploadAbort = {}, notice = null, pendingAction = null, workerSeen = C.workerSeen || 0, clockSkew = Date.now() / 1000 - ( Number( C.now ) || Date.now() / 1000 ), loadSeq = 0;
+
+	const showNotice = ( text, type ) => { notice = text ? { text, type: type || 'err' } : null; render(); };
 
 	// Destructive actions live behind a "⋯" menu so they cannot be hit by accident.
 	// "⋯" menus: put destructive actions (class ufw-x without --plain, e.g. Delete) last, after a divider.
@@ -69,19 +72,25 @@
 		const drives = w.drives || [];
 		const ready = drives.filter( d => d.state === 'ready' ).length;
 		const up = uploads[ w.id ];
+		const upPct = Math.max( 0, Math.min( 100, Number( uploadPct[ w.id ] ) || 0 ) );
 		const busy = drives.some( d => d.state === 'queued' || d.state === 'processing' );
 		const seen = Math.max( workerSeen, ...drives.map( d => ( d.progress && d.progress.at ) || 0 ) );
 		const idle = Date.now() / 1000 - clockSkew - seen > 60;
 		const placedReady = drives.filter( d => d.state === 'ready' && d.placement !== 'unaligned' ).length;
+		const pend = pendingAction && pendingAction.worldId === w.id ? pendingAction : null;
+		const pendHtml = ! pend ? '' : ( pend.kind === 'rename'
+			? '<form class="ufw-note" data-rename-form style="display:flex;flex-wrap:wrap;gap:.5rem;align-items:center"><label style="font-weight:600">New name <input type="text" name="ufw-rename-val" maxlength="60" value="' + esc( pend.name ) + '" required style="min-width:180px;padding:.35rem .6rem;border:1px solid var(--line2);border-radius:8px;font:inherit"></label><button type="submit" class="ufw-btn ufw-btn--go">Save</button><button type="button" class="ufw-btn ufw-btn--ghost" data-confirm-cancel>Cancel</button></form>'
+			: '<div class="ufw-note ufw-note--warn" role="alert" style="display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;justify-content:space-between"><span>' + esc( pend.message ) + '</span><span style="display:inline-flex;gap:.4rem"><button type="button" class="ufw-btn ufw-btn--go" data-confirm-ok>Confirm</button><button type="button" class="ufw-btn ufw-btn--ghost" data-confirm-cancel>Cancel</button></span></div>' );
 		return '<article class="ufw-card" data-world="' + esc( w.id ) + '"><div class="ufw-card-head"><h3>' + esc( w.name ) + '</h3><div class="ufw-card-actions">'
 			+ '<label class="ufw-btn ufw-btn--ghost"' + ( up ? ' aria-disabled="true"' : '' ) + '>Add a recording<input type="file" accept=".zip" class="screen-reader-text" data-upload="' + esc( w.id ) + '"' + ( up ? ' disabled' : '' ) + '></label>'
 			+ ( placedReady > 1 && ! busy ? '<button type="button" class="ufw-btn ufw-btn--ghost" data-merge="' + esc( w.id ) + '"' + ( w.mergePending ? ' disabled' : '' ) + '>' + ( w.mergePending ? 'Merging…' : ( w.merged ? 'Rebuild merge' : 'Merge 3D maps' ) ) + '</button>' : '' )
-			+ ( w.published ? '<a class="ufw-live" href="' + esc( w.url ) + '">On the site ↗</a>' : ( ready ? '<button type="button" class="ufw-btn ufw-btn--pub" data-publish="' + esc( w.id ) + '">Publish</button>' : '' ) )
+			+ ( w.published ? '<a class="ufw-live" href="' + esc( w.url ) + '">On the site ↗</a>' : ( ready ? '<button type="button" class="ufw-btn ufw-btn--pub" data-publish="' + esc( w.id ) + '" data-name="' + esc( w.name ) + '">Publish</button>' : '' ) )
 			+ ( ready ? '<a class="ufw-btn ufw-btn--go" href="' + esc( C.worldUrl.replace( '__ID__', w.id ) ) + '">Open 3D</a>' : '<button class="ufw-btn ufw-btn--go" type="button" disabled>Open 3D</button>' )
-			+ more( 'World options', ( w.published ? '<button type="button" class="ufw-x ufw-x--plain" data-unpublish="' + esc( w.id ) + '">Remove from the site</button>' : '' ) + '<button type="button" class="ufw-x ufw-x--plain" data-rename="worlds/' + esc( w.id ) + '" data-name="' + esc( w.name ) + '">Rename world</button><button type="button" class="ufw-x" data-del-world="' + esc( w.id ) + '" data-name="' + esc( w.name ) + '"' + ( drives.some( d => d.state === 'processing' ) || up ? ' disabled title="A recording is being built or uploaded"' : '' ) + '>Delete world</button>' )
+			+ more( 'World options', ( w.published ? '<button type="button" class="ufw-x ufw-x--plain" data-unpublish="' + esc( w.id ) + '">Remove from the site</button>' : '' ) + '<button type="button" class="ufw-x ufw-x--plain" data-rename="worlds/' + esc( w.id ) + '" data-world-id="' + esc( w.id ) + '" data-name="' + esc( w.name ) + '">Rename world</button><button type="button" class="ufw-x" data-del-world="' + esc( w.id ) + '" data-name="' + esc( w.name ) + '"' + ( drives.some( d => d.state === 'processing' ) || up ? ' disabled title="A recording is being built or uploaded"' : '' ) + '>Delete world</button>' )
 			+ '</div></div>'
+			+ pendHtml
 			+ ( drives.length ? drives.map( driveRow ).join( '' ) : '<p class="ufw-note">Upload the ZIP of a session folder exactly as it comes off the car (with bag/bag_0.db3 inside).</p>' )
-			+ ( up ? '<p class="ufw-note" data-upload-status>' + esc( up ) + '</p>' : '' )
+			+ ( up ? '<div class="ufw-note" style="display:grid;gap:.4rem"><div style="display:flex;align-items:center;justify-content:space-between;gap:.5rem;flex-wrap:wrap"><span data-upload-status>' + esc( up ) + '</span><button type="button" class="ufw-btn ufw-btn--ghost" data-cancel-upload="' + esc( w.id ) + '">Cancel upload</button></div><span class="ufw-bar-prog"><i data-upload-bar style="width:' + upPct + '%"></i></span></div>' : '' )
 			+ ( ( busy || w.mergePending ) && idle ? '<p class="ufw-note ufw-note--warn">The 3D worker is not running on the lab computer, so recordings wait in line.</p>' : '' )
 			+ ( w.mergePending ? '<p class="ufw-note">Merging aligned recordings into one unified 3D map, floor plan, and solid mesh…</p>' : '' )
 			+ ( placedReady > 1 && w.merged && ! w.mergePending ? '<p class="ufw-note"><span class="ufw-ok">Unified 3D map merged</span> from ' + placedReady + ' recordings' + ( w.mergedSummary && w.mergedSummary.map_points ? ' (' + ( w.mergedSummary.map_points / 1e6 ).toFixed( 2 ) + 'M voxel points)' : '' ) + '.</p>' : '' )
@@ -89,11 +98,45 @@
 			+ '</article>';
 	}
 
+	function captureFocus() {
+		const ae = document.activeElement;
+		if ( ! ae || ( root.contains && ! root.contains( ae ) ) ) return null;
+		if ( ae.name === 'ufw-name' ) return { type: 'new-name', value: ae.value, pos: ae.selectionStart };
+		const cardEl = ae.closest && ae.closest( '[data-world]' );
+		const wid = cardEl && cardEl.dataset ? cardEl.dataset.world : null;
+		if ( ! wid ) return null;
+		const attrs = [ 'data-merge', 'data-publish', 'data-unpublish', 'data-upload', 'data-cancel-upload', 'data-retry', 'data-rename', 'data-del-world', 'data-del-drive', 'data-confirm-ok', 'data-confirm-cancel' ];
+		for ( const attr of attrs ) {
+			if ( ae.hasAttribute && ae.hasAttribute( attr ) ) return { type: 'attr', wid, attr, val: ae.getAttribute( attr ) };
+		}
+		if ( ae.tagName === 'SUMMARY' ) return { type: 'summary', wid };
+		return null;
+	}
+
+	function restoreFocus( saved ) {
+		if ( ! saved || ! root.querySelector ) return;
+		if ( saved.type === 'new-name' ) {
+			const inp = root.querySelector( '[name="ufw-name"]' );
+			if ( inp ) { inp.value = saved.value; inp.focus(); if ( saved.pos != null && inp.setSelectionRange ) inp.setSelectionRange( saved.pos, saved.pos ); }
+			return;
+		}
+		const cardEl = root.querySelector( '[data-world="' + saved.wid + '"]' );
+		if ( ! cardEl ) return;
+		let target = null;
+		if ( saved.type === 'attr' ) {
+			target = cardEl.querySelector( '[' + saved.attr + '="' + saved.val + '"]' ) || cardEl.querySelector( '[' + saved.attr + ']' );
+		} else if ( saved.type === 'summary' ) {
+			target = cardEl.querySelector( '.ufw-more summary' );
+		}
+		if ( target && target.focus ) target.focus();
+	}
+
 	function render() {
-		const focus = document.activeElement && document.activeElement.name === 'ufw-name' ? document.activeElement.value : null;
-		root.innerHTML = '<form class="ufw-new"><input name="ufw-name" maxlength="60" placeholder="Name a new world, like Lab building" aria-label="World name" required><button class="ufw-btn" type="submit">Create world</button></form>'
+		const saved = captureFocus();
+		const noticeHtml = notice ? '<div class="ufw-note' + ( notice.type === 'err' ? ' ufw-note--warn' : '' ) + '" role="' + ( notice.type === 'err' ? 'alert' : 'status' ) + '" style="display:flex;align-items:center;justify-content:space-between;gap:.75rem;border:1px solid var(--line);border-radius:12px"><span class="' + ( notice.type === 'err' ? 'ufw-err' : 'ufw-ok' ) + '">' + esc( notice.text ) + '</span><button type="button" class="ufw-btn ufw-btn--ghost" data-dismiss-notice>Dismiss</button></div>' : '';
+		root.innerHTML = noticeHtml + '<form class="ufw-new"><input name="ufw-name" maxlength="60" placeholder="Name a new world, like Lab building" aria-label="World name" required><button class="ufw-btn" type="submit">Create world</button></form>'
 			+ ( worlds.length ? worlds.map( card ).join( '' ) : '<p class="ufw-empty">No worlds yet. A world is one place; add the car’s recordings of it and Unfold builds it in 3D.</p>' );
-		if ( focus !== null ) { const i = root.querySelector( '[name="ufw-name"]' ); i.value = focus; i.focus(); }
+		restoreFocus( saved );
 	}
 
 	function load() {
@@ -109,35 +152,61 @@
 	}
 
 	function upload( worldId, file ) {
-		if ( ! /\.zip$/i.test( file.name ) ) { alert( 'Choose a .zip file.' ); return; }
-		uploads[ worldId ] = 'Starting upload…'; render();
-		api( 'POST', '/worlds/' + worldId + '/uploads', { name: file.name, size: file.size } ).then( s => {
+		if ( ! /\.zip$/i.test( file.name ) ) { showNotice( 'Choose a .zip file.' ); return; }
+		const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+		uploadAbort[ worldId ] = ctrl;
+		uploadPct[ worldId ] = 0;
+		uploads[ worldId ] = 'Starting upload…';
+		notice = null;
+		render();
+		const signal = ctrl ? ctrl.signal : undefined;
+		api( 'POST', '/worlds/' + worldId + '/uploads', { name: file.name, size: file.size }, false, signal ).then( s => {
 			let offset = 0; const t0 = Date.now();
 			const next = () => {
 				if ( offset >= file.size ) {
+					uploadPct[ worldId ] = 100;
 					uploads[ worldId ] = 'Checking the recording…'; render();
-					return api( 'POST', '/worlds/' + worldId + '/uploads/' + s.upload_id + '/complete', {} );
+					return api( 'POST', '/worlds/' + worldId + '/uploads/' + s.upload_id + '/complete', {}, false, signal );
 				}
-				return api( 'PUT', '/uploads/' + s.upload_id + '?offset=' + offset, file.slice( offset, Math.min( file.size, offset + s.chunk_bytes ) ), true ).then( r => {
+				return api( 'PUT', '/uploads/' + s.upload_id + '?offset=' + offset, file.slice( offset, Math.min( file.size, offset + s.chunk_bytes ) ), true, signal ).then( r => {
 					if ( ! r || typeof r.received !== 'number' || r.received <= offset ) throw new Error( 'Upload stalled; please try again.' );
 					offset = r.received;
+					const pct = Math.max( 0, Math.min( 100, Math.round( offset / Math.max( 1, file.size ) * 100 ) ) );
+					uploadPct[ worldId ] = pct;
 					const rate = offset / Math.max( 0.1, ( Date.now() - t0 ) / 1000 );
-					uploads[ worldId ] = 'Uploading ' + gb( offset ) + ' of ' + gb( file.size ) + ' · about ' + Math.ceil( ( file.size - offset ) / rate / 60 ) + ' min left';
+					uploads[ worldId ] = 'Uploading ' + gb( offset ) + ' of ' + gb( file.size ) + ' (' + pct + '%) · about ' + Math.ceil( ( file.size - offset ) / rate / 60 ) + ' min left';
 					const el = root.querySelector( '[data-world="' + worldId + '"] [data-upload-status]' );
 					if ( el ) el.textContent = uploads[ worldId ];
+					const bar = root.querySelector( '[data-world="' + worldId + '"] [data-upload-bar]' );
+					if ( bar ) bar.style.width = pct + '%';
 					return next();
 				} );
 			};
 			return next();
-		} ).then( () => { delete uploads[ worldId ]; return load(); } )
-			.catch( e => { delete uploads[ worldId ]; render(); alert( e.message ); } );
+		} ).then( () => { delete uploads[ worldId ]; delete uploadPct[ worldId ]; delete uploadAbort[ worldId ]; return load(); } )
+			.catch( e => {
+				const aborted = e && e.name === 'AbortError';
+				delete uploads[ worldId ]; delete uploadPct[ worldId ]; delete uploadAbort[ worldId ];
+				showNotice( aborted ? 'Upload cancelled.' : e.message, aborted ? 'ok' : 'err' );
+			} );
 	}
 
 	root.addEventListener( 'submit', e => {
 		e.preventDefault();
-		const name = root.querySelector( '[name="ufw-name"]' ).value.trim();
+		if ( e.target.matches && e.target.matches( '[data-rename-form]' ) && pendingAction && pendingAction.kind === 'rename' ) {
+			const inp = e.target.querySelector( '[name="ufw-rename-val"]' );
+			const name = inp ? inp.value.trim() : '';
+			const route = pendingAction.route;
+			if ( ! name || name === pendingAction.name ) { pendingAction = null; render(); return; }
+			pendingAction = null;
+			api( 'POST', '/' + route + '/rename', { name } ).then( load ).catch( err => showNotice( err.message ) );
+			return;
+		}
+		const nameInp = root.querySelector( '[name="ufw-name"]' );
+		const name = nameInp ? nameInp.value.trim() : '';
 		if ( ! name ) return;
-		api( 'POST', '/worlds', { name } ).then( load ).catch( err => alert( err.message ) );
+		notice = null;
+		api( 'POST', '/worlds', { name } ).then( load ).catch( err => showNotice( err.message ) );
 	} );
 	root.addEventListener( 'change', e => {
 		const id = e.target.dataset && e.target.dataset.upload;
@@ -148,49 +217,88 @@
 		}
 	} );
 	document.addEventListener( 'click', e => {
-		root.querySelectorAll( '.ufw-more[open]' ).forEach( m => { if ( ! m.contains( e.target ) ) m.removeAttribute( 'open' ); } );
+		if ( root.querySelectorAll ) root.querySelectorAll( '.ufw-more[open]' ).forEach( m => { if ( ! m.contains( e.target ) ) m.removeAttribute( 'open' ); } );
+	} );
+	document.addEventListener( 'keydown', e => {
+		if ( e.key !== 'Escape' || ! root.querySelectorAll ) return;
+		root.querySelectorAll( '.ufw-more[open]' ).forEach( m => {
+			m.removeAttribute( 'open' );
+			const sum = m.querySelector( 'summary' );
+			if ( sum ) sum.focus();
+		} );
 	} );
 	root.addEventListener( 'click', e => {
+		if ( e.target.closest( '[data-dismiss-notice]' ) ) { notice = null; render(); return; }
+		if ( e.target.closest( '[data-confirm-cancel]' ) ) { pendingAction = null; render(); return; }
+		if ( e.target.closest( '[data-confirm-ok]' ) && pendingAction ) {
+			const act = pendingAction;
+			pendingAction = null;
+			if ( act.kind === 'publish' ) api( 'POST', '/worlds/' + act.worldId + '/publish', { on: true } ).then( load ).catch( err => showNotice( err.message ) );
+			else if ( act.kind === 'del-world' ) api( 'DELETE', '/worlds/' + act.worldId ).then( load ).catch( err => showNotice( err.message ) );
+			else if ( act.kind === 'del-drive' ) api( 'DELETE', '/drives/' + act.driveId ).then( load ).catch( err => showNotice( err.message ) );
+			return;
+		}
+		const cu = e.target.closest( '[data-cancel-upload]' );
+		if ( cu ) {
+			const wid = +cu.dataset.cancelUpload;
+			if ( uploadAbort[ wid ] ) uploadAbort[ wid ].abort();
+			return;
+		}
 		const rn = e.target.closest( '[data-rename]' );
 		if ( rn ) {
-			const name = prompt( 'New name', rn.dataset.name );
-			if ( name && name.trim() && name.trim() !== rn.dataset.name ) api( 'POST', '/' + rn.dataset.rename + '/rename', { name: name.trim() } ).then( load ).catch( err => alert( err.message ) );
+			const cardEl = rn.closest && rn.closest( '[data-world]' );
+			const wid = +( rn.dataset.worldId || ( cardEl && cardEl.dataset.world ) || 0 );
+			pendingAction = { kind: 'rename', worldId: wid, route: rn.dataset.rename, name: rn.dataset.name };
+			render();
+			const inp = root.querySelector( '[data-world="' + wid + '"] [name="ufw-rename-val"]' );
+			if ( inp ) { inp.focus(); inp.select(); }
 			return;
 		}
 		const pb = e.target.closest( '[data-publish]' ), up = e.target.closest( '[data-unpublish]' );
-		if ( pb || up ) {
-			const id = ( pb || up ).dataset[ pb ? 'publish' : 'unpublish' ];
-			if ( pb && ! confirm( 'Publish this world? Everyone visiting the site will be able to open it.' ) ) return;
-			api( 'POST', '/worlds/' + id + '/publish', { on: !! pb } ).then( load ).catch( err => alert( err.message ) );
+		if ( pb ) {
+			const wid = +pb.dataset.publish;
+			pendingAction = { kind: 'publish', worldId: wid, message: 'Publish this world? Everyone visiting the site will be able to open it.' };
+			render();
+			const ok = root.querySelector( '[data-world="' + wid + '"] [data-confirm-ok]' );
+			if ( ok ) ok.focus();
+			return;
+		}
+		if ( up ) {
+			api( 'POST', '/worlds/' + up.dataset.unpublish + '/publish', { on: false } ).then( load ).catch( err => showNotice( err.message ) );
 			return;
 		}
 		const mg = e.target.closest( '[data-merge]' );
 		if ( mg && ! mg.disabled ) {
-			api( 'POST', '/worlds/' + mg.dataset.merge + '/merge', { relink: true } ).then( load ).catch( err => alert( err.message ) );
+			api( 'POST', '/worlds/' + mg.dataset.merge + '/merge', { relink: true } ).then( load ).catch( err => showNotice( err.message ) );
 			return;
 		}
 		const dw = e.target.closest( '[data-del-world]' ), dd = e.target.closest( '[data-del-drive]' );
 		if ( dw && ! dw.disabled ) {
-			const w = worlds.find( x => x.id === +dw.dataset.delWorld ), n = w && w.drives ? w.drives.length : 0;
-			if ( confirm( 'Delete the world “' + dw.dataset.name + '”' + ( n ? ' and its ' + n + ' recording' + ( n > 1 ? 's' : '' ) : '' ) + '? The uploaded files and the 3D are removed for good.' ) ) {
-				api( 'DELETE', '/worlds/' + dw.dataset.delWorld ).then( load ).catch( err => alert( err.message ) );
-			}
+			const wid = +dw.dataset.delWorld;
+			const w = worlds.find( x => x.id === wid ), n = w && w.drives ? w.drives.length : 0;
+			pendingAction = { kind: 'del-world', worldId: wid, message: 'Delete the world “' + dw.dataset.name + '”' + ( n ? ' and its ' + n + ' recording' + ( n > 1 ? 's' : '' ) : '' ) + '? The uploaded files and the 3D are removed for good.' };
+			render();
+			const ok = root.querySelector( '[data-world="' + wid + '"] [data-confirm-ok]' );
+			if ( ok ) ok.focus();
 			return;
 		}
 		if ( dd ) {
-			if ( confirm( 'Delete the recording “' + dd.dataset.name + '”? Its uploaded file and its 3D are removed for good.' ) ) {
-				api( 'DELETE', '/drives/' + dd.dataset.delDrive ).then( load ).catch( err => alert( err.message ) );
-			}
+			const cardEl = dd.closest && dd.closest( '[data-world]' );
+			const wid = cardEl ? +cardEl.dataset.world : 0;
+			pendingAction = { kind: 'del-drive', worldId: wid, driveId: dd.dataset.delDrive, message: 'Delete the recording “' + dd.dataset.name + '”? Its uploaded file and its 3D are removed for good.' };
+			render();
+			const ok = root.querySelector( '[data-world="' + wid + '"] [data-confirm-ok]' );
+			if ( ok ) ok.focus();
 			return;
 		}
 		const b = e.target.closest( '[data-retry]' );
-		if ( b ) api( 'POST', '/drives/' + b.dataset.retry + '/retry', {} ).then( load ).catch( err => alert( err.message ) );
+		if ( b ) api( 'POST', '/drives/' + b.dataset.retry + '/retry', {} ).then( load ).catch( err => showNotice( err.message ) );
 	} );
 
 	load();
 	// Follow the worker while something is building (and the tab is visible).
 	setInterval( () => {
-		if ( document.hidden || Object.keys( uploads ).length || root.querySelector( '.ufw-more[open]' ) ) return;
+		if ( document.hidden || Object.keys( uploads ).length || pendingAction || ( root.querySelector && root.querySelector( '.ufw-more[open]' ) ) ) return;
 		if ( worlds.some( w => w.mergePending || ( w.drives || [] ).some( d => d.state === 'queued' || d.state === 'processing' ) ) ) {
 			const seq = ++loadSeq;
 			api( 'GET', '/worlds' ).then( w => { if ( seq === loadSeq ) { worlds = w || []; render(); } } ).catch( () => {} );

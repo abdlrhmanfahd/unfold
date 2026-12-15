@@ -50,6 +50,14 @@ Unfold_Accounts::init();
 Unfold_Workflow::init();
 Unfold_Rest::init();
 Unfold_Portals::init();
+
+add_action(
+	'init',
+	static function () {
+		load_plugin_textdomain( 'unfold', false, dirname( plugin_basename( __FILE__ ) ) . '/languages' );
+	},
+	5
+);
 if ( is_admin() ) {
 	Unfold_Admin::init();
 }

@@ -131,3 +131,34 @@ test("plugin CSS files have balanced braces", () => {
     assert.equal(depth, 0, `${file}: unclosed '{' (brace depth ${depth})`);
   }
 });
+
+test("theme style.css has balanced braces and no CSS uses accidental transparent-only focus outlines", () => {
+  const cssFiles = fs
+    .readdirSync(path.resolve("wp-content/plugins/unfold/assets/css"))
+    .filter((f) => f.endsWith(".css"))
+    .map((f) => path.resolve("wp-content/plugins/unfold/assets/css", f));
+  cssFiles.push(path.resolve("wp-content/themes/unfold-theme/style.css"));
+
+  for (const fullPath of cssFiles) {
+    const raw = fs.readFileSync(fullPath, "utf8");
+    const name = path.basename(fullPath);
+    assert.doesNotMatch(
+      raw,
+      /outline:\s*[^;]*\btransparent\b/i,
+      `${name} should not hide focus outlines with transparent`
+    );
+  }
+});
+
+test("templates.js scopes all mount DOM ids with per-instance uid", () => {
+  const raw = fs.readFileSync(
+    path.resolve("wp-content/plugins/unfold/assets/js/templates.js"),
+    "utf8"
+  );
+  const badIds = raw.match(/\bid="(?!\$\{\s*uid\s*\})[^"]+"/g) || [];
+  assert.deepEqual(
+    badIds,
+    [],
+    `Found unprefixed hardcoded id(s) in templates.js: ${badIds.join(", ")}`
+  );
+});

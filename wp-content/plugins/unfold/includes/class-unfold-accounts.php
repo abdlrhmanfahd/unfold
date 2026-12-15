@@ -572,7 +572,7 @@ class Unfold_Accounts {
 		$expires = (int) get_user_meta( $user->ID, 'unfold_otp_expires', true );
 		if ( ! $hash || ! $otp || $expires <= time() || ! wp_check_password( $otp, $hash ) ) {
 			update_user_meta( $user->ID, 'unfold_otp_attempts', $attempts + 1 );
-			self::flash( 'verify_error', __( 'That verification code is invalid or expired. Check your KAU inbox or request a new code.', 'unfold' ) );
+			self::flash( 'verify_error', __( 'That verification code is invalid or expired. Check your inbox or request a new code.', 'unfold' ) );
 			self::flash( 'resend_for', $login );
 			return;
 		}
@@ -634,6 +634,7 @@ class Unfold_Accounts {
 		);
 		if ( is_wp_error( $user_id ) ) {
 			self::flash( 'register_errors', array( $user_id->get_error_message() ) );
+			self::flash( 'register_values', compact( 'name', 'email' ) );
 			return;
 		}
 		update_user_meta( $user_id, 'unfold_email_verified', '0' );
@@ -678,9 +679,6 @@ class Unfold_Accounts {
 			}
 		}
 		$notice = __( 'If an account matches that email, a password reset link is on its way.', 'unfold' );
-		if ( ! self::smtp_config()['configured'] ) {
-			$notice .= ' ' . __( '(Note: outbound SMTP is not configured on this server yet; ask the lab administrator to configure SMTP in Settings.)', 'unfold' );
-		}
 		self::flash( 'forgot_notice', $notice );
 	}
 
@@ -727,20 +725,23 @@ class Unfold_Accounts {
 			. ( $foot ? '<p class="uf-auth-foot">' . $foot . '</p>' : '' ) . '</div></div>';
 	}
 
-	private static function password_field( $label, $name, $autocomplete, $attrs = '', $hint = '' ) {
+	private static function password_field( $label, $name, $autocomplete, $attrs = '', $hint = '', $invalid = false ) {
+		$hint_id = $hint ? 'uf-hint-' . sanitize_key( $name ) : '';
+		$desc    = $hint_id ? ' aria-describedby="' . esc_attr( $hint_id ) . '"' : '';
+		$inv     = $invalid ? ' aria-invalid="true"' : '';
 		return '<label class="uf-field"><span>' . esc_html( $label ) . '</span>'
-			. '<span class="uf-pw-wrap"><input type="password" name="' . esc_attr( $name ) . '" autocomplete="' . esc_attr( $autocomplete ) . '" ' . $attrs . ' required>'
-			. '<button type="button" class="uf-pw-toggle" data-uf-toggle-pw aria-pressed="false" aria-label="' . esc_attr__( 'Show password', 'unfold' ) . '">' . esc_html__( 'Show', 'unfold' ) . '</button></span>'
-			. ( $hint ? '<small>' . esc_html( $hint ) . '</small>' : '' ) . '</label>';
+			. '<span class="uf-pw-wrap"><input type="password" name="' . esc_attr( $name ) . '" autocomplete="' . esc_attr( $autocomplete ) . '" ' . $attrs . $desc . $inv . ' required>'
+			. '<button type="button" class="uf-pw-toggle" data-uf-toggle-pw aria-pressed="false" data-label-show="' . esc_attr__( 'Show', 'unfold' ) . '" data-label-hide="' . esc_attr__( 'Hide', 'unfold' ) . '" data-label-show-aria="' . esc_attr__( 'Show password', 'unfold' ) . '" data-label-hide-aria="' . esc_attr__( 'Hide password', 'unfold' ) . '" aria-label="' . esc_attr__( 'Show password', 'unfold' ) . '">' . esc_html__( 'Show', 'unfold' ) . '</button></span>'
+			. ( $hint ? '<small id="' . esc_attr( $hint_id ) . '">' . esc_html( $hint ) . '</small>' : '' ) . '</label>';
 	}
 
-	private static function otp_form( $email ) {
-		return '<form method="post" class="uf-form uf-otp-form" novalidate>'
+	private static function otp_form( $email, $has_error = false ) {
+		return '<form method="post" class="uf-form uf-otp-form" data-uf-auth-form="otp" novalidate>'
 			. wp_nonce_field( 'unfold_verify_otp', '_unfold_verify_otp', true, false )
 			. '<input type="hidden" name="unfold_form" value="verify_otp">'
 			. '<input type="hidden" name="log" value="' . esc_attr( $email ) . '">'
 			. '<label class="uf-field"><span>' . esc_html__( '6-digit verification code', 'unfold' ) . '</span>'
-			. '<input type="text" name="otp" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required placeholder="000000"></label>'
+			. '<input type="text" name="otp" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required placeholder="000000"' . ( $has_error ? ' aria-invalid="true" aria-describedby="uf-auth-err"' : '' ) . '></label>'
 			. '<button class="uf-btn uf-btn--block" type="submit">' . esc_html__( 'Verify email', 'unfold' ) . '</button>'
 			. '</form>';
 	}
@@ -764,8 +765,8 @@ class Unfold_Accounts {
 				. '<button class="uf-btn uf-btn--block" type="submit">' . esc_html__( 'Confirm email & sign in', 'unfold' ) . '</button>'
 				. '</form>';
 			return self::card(
-				__( 'Confirm your KAU email', 'unfold' ),
-				__( 'Click below to complete email verification and sign in to your account.', 'unfold' ),
+				__( 'Confirm your email', 'unfold' ),
+				__( 'Security check (protects against automated email link scanners): click below to confirm and sign in.', 'unfold' ),
 				$v_body,
 				'<a href="' . esc_url( Unfold_Portals::url( 'login' ) ) . '">' . esc_html__( 'Back to sign in', 'unfold' ) . '</a>'
 			);
@@ -774,17 +775,17 @@ class Unfold_Accounts {
 		if ( 'forgot' === $action ) {
 			$f_err    = self::flash( 'forgot_error' );
 			$f_notice = self::flash( 'forgot_notice' );
-			$f_body   = ( $f_err ? '<div class="uf-alert uf-alert--error" role="alert">' . esc_html( $f_err ) . '</div>' : '' )
+			$f_body   = ( $f_err ? '<div id="uf-auth-err" class="uf-alert uf-alert--error" role="alert">' . esc_html( $f_err ) . '</div>' : '' )
 				. ( $f_notice ? '<div class="uf-alert uf-alert--ok" role="status">' . esc_html( $f_notice ) . '</div>' : '' )
-				. '<form method="post" class="uf-form" novalidate>'
+				. '<form method="post" class="uf-form" data-uf-auth-form="forgot" novalidate>'
 				. wp_nonce_field( 'unfold_forgot', '_unfold_forgot', true, false )
 				. '<input type="hidden" name="unfold_form" value="forgot">'
-				. '<label class="uf-field"><span>' . esc_html__( 'Email', 'unfold' ) . '</span><input type="text" name="log" autocomplete="username" required value="' . esc_attr( sanitize_text_field( self::post_str( 'log' ) ) ) . '"></label>'
+				. '<label class="uf-field"><span>' . esc_html__( 'Email', 'unfold' ) . '</span><input type="email" name="log" autocomplete="username" required value="' . esc_attr( sanitize_text_field( self::post_str( 'log' ) ) ) . '"' . ( $f_err ? ' aria-invalid="true" aria-describedby="uf-auth-err"' : '' ) . '></label>'
 				. '<button class="uf-btn uf-btn--block" type="submit">' . esc_html__( 'Send reset link', 'unfold' ) . '</button>'
 				. '</form>';
 			return self::card(
 				__( 'Reset your password', 'unfold' ),
-				__( 'Enter your KAU email address and we will send a link to choose a new password.', 'unfold' ),
+				__( 'Enter your account email address and we will send a link to choose a new password.', 'unfold' ),
 				$f_body,
 				'<a href="' . esc_url( Unfold_Portals::url( 'login' ) ) . '">' . esc_html__( 'Back to sign in', 'unfold' ) . '</a>'
 			);
@@ -793,14 +794,14 @@ class Unfold_Accounts {
 			$r_key   = sanitize_text_field( isset( $_GET['key'] ) && is_string( $_GET['key'] ) ? wp_unslash( $_GET['key'] ) : self::post_str( 'key' ) ); // phpcs:ignore WordPress.Security.NonceVerification,WordPress.Security.ValidatedSanitizedInput
 			$r_login = sanitize_text_field( isset( $_GET['login'] ) && is_string( $_GET['login'] ) ? wp_unslash( $_GET['login'] ) : self::post_str( 'login' ) ); // phpcs:ignore WordPress.Security.NonceVerification,WordPress.Security.ValidatedSanitizedInput
 			$r_err   = self::flash( 'reset_error' );
-			$r_body  = ( $r_err ? '<div class="uf-alert uf-alert--error" role="alert">' . esc_html( $r_err ) . '</div>' : '' )
-				. '<form method="post" class="uf-form" novalidate>'
+			$r_body  = ( $r_err ? '<div id="uf-auth-err" class="uf-alert uf-alert--error" role="alert">' . esc_html( $r_err ) . '</div>' : '' )
+				. '<form method="post" class="uf-form" data-uf-auth-form="reset" novalidate>'
 				. wp_nonce_field( 'unfold_reset', '_unfold_reset', true, false )
 				. '<input type="hidden" name="unfold_form" value="reset">'
 				. '<input type="hidden" name="key" value="' . esc_attr( $r_key ) . '">'
 				. '<input type="hidden" name="login" value="' . esc_attr( $r_login ) . '">'
-				. self::password_field( __( 'New password', 'unfold' ), 'new_pass', 'new-password', 'minlength="8"', __( 'At least 8 characters.', 'unfold' ) )
-				. self::password_field( __( 'Confirm password', 'unfold' ), 'confirm_pass', 'new-password', 'minlength="8"' )
+				. self::password_field( __( 'New password', 'unfold' ), 'new_pass', 'new-password', 'minlength="8"', __( 'At least 8 characters.', 'unfold' ), (bool) $r_err )
+				. self::password_field( __( 'Confirm password', 'unfold' ), 'confirm_pass', 'new-password', 'minlength="8"', '', (bool) $r_err )
 				. '<button class="uf-btn uf-btn--block" type="submit">' . esc_html__( 'Update password', 'unfold' ) . '</button>'
 				. '</form>';
 			return self::card(
@@ -819,27 +820,34 @@ class Unfold_Accounts {
 		$resend      = self::flash( 'resend_for' );
 		$verify_err  = self::flash( 'verify_error' );
 		$verify_mail = self::flash( 'verify_email' ) ?: $resend;
-		$body        = ( $err ? '<div class="uf-alert uf-alert--error" role="alert">' . esc_html( $err ) . '</div>' : '' )
-			. ( $verify_err ? '<div class="uf-alert uf-alert--error" role="alert">' . esc_html( $verify_err ) . '</div>' : '' )
-			. ( $notice ? '<div class="uf-alert uf-alert--ok" role="status">' . esc_html( $notice ) . '</div>' : '' );
 		if ( $verify_mail ) {
-			$body .= self::otp_form( $verify_mail );
-		}
-		if ( $resend ) {
-			$body .= '<form method="post" class="uf-inline-form">' . wp_nonce_field( 'unfold_resend', '_unfold_resend', true, false )
-				. '<input type="hidden" name="unfold_form" value="resend"><input type="hidden" name="log" value="' . esc_attr( $resend ) . '">'
+			$v_body = ( $err ? '<div class="uf-alert uf-alert--error" role="alert">' . esc_html( $err ) . '</div>' : '' )
+				. ( $verify_err ? '<div id="uf-auth-err" class="uf-alert uf-alert--error" role="alert">' . esc_html( $verify_err ) . '</div>' : '' )
+				. ( $notice ? '<div class="uf-alert uf-alert--ok" role="status">' . esc_html( $notice ) . '</div>' : '' )
+				. '<p>' . esc_html( sprintf( __( 'Enter the 6-digit verification code sent to %s, or open the confirmation link in your inbox.', 'unfold' ), $verify_mail ) ) . '</p>'
+				. self::otp_form( $verify_mail, (bool) $verify_err )
+				. '<form method="post" class="uf-inline-form">' . wp_nonce_field( 'unfold_resend', '_unfold_resend', true, false )
+				. '<input type="hidden" name="unfold_form" value="resend"><input type="hidden" name="log" value="' . esc_attr( $verify_mail ) . '">'
 				. '<button class="uf-linkbtn" type="submit">' . esc_html__( 'Send the confirmation link and code again', 'unfold' ) . '</button></form>';
+			return self::card(
+				__( 'Verify your email', 'unfold' ),
+				'',
+				$v_body,
+				'<a href="' . esc_url( Unfold_Portals::url( 'login' ) ) . '">' . esc_html__( 'Sign in with a different account', 'unfold' ) . '</a>'
+			);
 		}
-		$body .= '<form method="post" class="uf-form" novalidate>'
+		$body = ( $err ? '<div id="uf-auth-err" class="uf-alert uf-alert--error" role="alert">' . esc_html( $err ) . '</div>' : '' )
+			. ( $notice ? '<div class="uf-alert uf-alert--ok" role="status">' . esc_html( $notice ) . '</div>' : '' )
+			. '<form method="post" class="uf-form" data-uf-auth-form="login" novalidate>'
 			. wp_nonce_field( 'unfold_login', '_unfold_login', true, false )
 			. '<input type="hidden" name="unfold_form" value="login">'
-			. '<label class="uf-field"><span>' . esc_html__( 'Email', 'unfold' ) . '</span><input type="text" name="log" autocomplete="username" required value="' . esc_attr( sanitize_text_field( self::post_str( 'log' ) ) ) . '"></label>'
-			. self::password_field( __( 'Password', 'unfold' ), 'pwd', 'current-password' )
+			. '<label class="uf-field"><span>' . esc_html__( 'Email', 'unfold' ) . '</span><input type="text" name="log" autocomplete="username" required value="' . esc_attr( sanitize_text_field( self::post_str( 'log' ) ) ) . '"' . ( $err ? ' aria-invalid="true" aria-describedby="uf-auth-err"' : '' ) . '></label>'
+			. self::password_field( __( 'Password', 'unfold' ), 'pwd', 'current-password', '', '', (bool) $err )
 			. '<label class="uf-check"><input type="checkbox" name="rememberme" value="1"> ' . esc_html__( 'Keep me signed in', 'unfold' ) . '</label>'
 			. '<button class="uf-btn uf-btn--block" type="submit">' . esc_html__( 'Sign in', 'unfold' ) . '</button>'
 			. '</form>';
 		$foot = esc_html__( 'New here?', 'unfold' ) . ' <a href="' . esc_url( Unfold_Portals::url( 'register' ) ) . '">' . esc_html__( 'Create an account', 'unfold' ) . '</a> · <a href="' . esc_url( Unfold_Portals::url( 'login', array( 'action' => 'forgot' ) ) ) . '">' . esc_html__( 'Forgot password?', 'unfold' ) . '</a>'
-			. '<br><span class="uf-muted">' . esc_html__( 'Instructors: use the account and password set up from the email the site administrator sent you.', 'unfold' ) . '</span>';
+			. '<br><span class="uf-muted">' . esc_html__( 'Instructors: sign in with the credentials set up with your Lead Instructor or site administrator.', 'unfold' ) . '</span>';
 		return self::card( __( 'Sign in', 'unfold' ), '', $body, $foot );
 	}
 
@@ -852,15 +860,15 @@ class Unfold_Accounts {
 		$verify_err    = self::flash( 'verify_error' );
 		$verify_notice = self::flash( 'login_notice' );
 		if ( $verify_mail ) {
-			$body = ( $verify_err ? '<div class="uf-alert uf-alert--error" role="alert">' . esc_html( $verify_err ) . '</div>' : '' )
+			$body = ( $verify_err ? '<div id="uf-auth-err" class="uf-alert uf-alert--error" role="alert">' . esc_html( $verify_err ) . '</div>' : '' )
 				. ( $verify_notice ? '<div class="uf-alert uf-alert--ok" role="status">' . esc_html( $verify_notice ) . '</div>' : '' )
-				. '<p>' . esc_html( sprintf( __( 'We sent a 6-digit verification code (valid for 15 minutes) and a confirmation link to %s. Enter the code below or open the link in your KAU inbox.', 'unfold' ), $verify_mail ) ) . '</p>'
-				. self::otp_form( $verify_mail )
+				. '<p>' . esc_html( sprintf( __( 'We sent a 6-digit verification code (valid for 15 minutes) and a confirmation link to %s. Enter the code below or open the link in your inbox.', 'unfold' ), $verify_mail ) ) . '</p>'
+				. self::otp_form( $verify_mail, (bool) $verify_err )
 				. '<form method="post" class="uf-inline-form">' . wp_nonce_field( 'unfold_resend', '_unfold_resend', true, false )
 				. '<input type="hidden" name="unfold_form" value="resend"><input type="hidden" name="log" value="' . esc_attr( $verify_mail ) . '">'
 				. '<button class="uf-linkbtn" type="submit">' . esc_html__( 'Send a new code', 'unfold' ) . '</button></form>';
 			return self::card(
-				__( 'Verify your KAU email', 'unfold' ),
+				__( 'Verify your email', 'unfold' ),
 				'',
 				$body,
 				'<a href="' . esc_url( Unfold_Portals::url( 'login' ) ) . '">' . esc_html__( 'Back to sign in', 'unfold' ) . '</a>'
@@ -871,23 +879,24 @@ class Unfold_Accounts {
 		$domains = self::allowed_domains();
 		$body    = '';
 		if ( $errors ) {
-			$body .= '<div class="uf-alert uf-alert--error" role="alert"><ul>';
+			$body .= '<div id="uf-auth-err" class="uf-alert uf-alert--error" role="alert"><ul>';
 			foreach ( $errors as $e ) {
 				$body .= '<li>' . esc_html( $e ) . '</li>';
 			}
 			$body .= '</ul></div>';
 		}
-		$body .= '<form method="post" class="uf-form" novalidate>'
+		$err_attr = $errors ? ' aria-invalid="true" aria-describedby="uf-auth-err"' : '';
+		$body    .= '<form method="post" class="uf-form" data-uf-auth-form="register" data-uf-domains="' . esc_attr( implode( ',', $domains ) ) . '" novalidate>'
 			. wp_nonce_field( 'unfold_register', '_unfold_register', true, false )
 			. '<input type="hidden" name="unfold_form" value="register">'
-			. '<label class="uf-field"><span>' . esc_html__( 'Full name', 'unfold' ) . '</span><input type="text" name="uf_name" autocomplete="name" required value="' . esc_attr( $v['name'] ?? '' ) . '"></label>'
-			. '<label class="uf-field"><span>' . esc_html__( 'Email', 'unfold' ) . '</span><input type="email" name="uf_email" autocomplete="email" required value="' . esc_attr( $v['email'] ?? '' ) . '">'
-			. ( $domains ? '<small>' . esc_html( sprintf( __( 'Must end with @%s', 'unfold' ), implode( ' or @', $domains ) ) ) . '</small>' : '' ) . '</label>'
-			. self::password_field( __( 'Password', 'unfold' ), 'uf_password', 'new-password', 'minlength="8"', __( 'At least 8 characters.', 'unfold' ) )
-			. '<label class="uf-hp" aria-hidden="true">Website <input type="text" name="uf_website" tabindex="-1" autocomplete="off"></label>'
+			. '<label class="uf-field"><span>' . esc_html__( 'Full name', 'unfold' ) . '</span><input type="text" name="uf_name" autocomplete="name" required value="' . esc_attr( $v['name'] ?? '' ) . '"' . $err_attr . '></label>'
+			. '<label class="uf-field"><span>' . esc_html__( 'Email', 'unfold' ) . '</span><input type="email" name="uf_email" autocomplete="email" required value="' . esc_attr( $v['email'] ?? '' ) . '"' . ( $domains ? ' aria-describedby="uf-email-domain-hint"' : '' ) . ( $errors ? ' aria-invalid="true"' : '' ) . '>'
+			. ( $domains ? '<small id="uf-email-domain-hint">' . esc_html( sprintf( __( 'Must end with @%s', 'unfold' ), implode( ' or @', $domains ) ) ) . '</small>' : '' ) . '</label>'
+			. self::password_field( __( 'Password', 'unfold' ), 'uf_password', 'new-password', 'minlength="8"', __( 'At least 8 characters.', 'unfold' ), (bool) $errors )
+			. '<label class="uf-hp" aria-hidden="true" inert>Website <input type="text" name="uf_website" tabindex="-1" autocomplete="off"></label>'
 			. '<button class="uf-btn uf-btn--block" type="submit">' . esc_html__( 'Create account', 'unfold' ) . '</button>'
 			. '</form>';
 		$foot = esc_html__( 'Already have an account?', 'unfold' ) . ' <a href="' . esc_url( Unfold_Portals::url( 'login' ) ) . '">' . esc_html__( 'Sign in', 'unfold' ) . '</a>';
-		return self::card( __( 'Create an account', 'unfold' ), __( 'To upload a project. Instructor accounts are created by the site administrator.', 'unfold' ), $body, $foot );
+		return self::card( __( 'Create an account', 'unfold' ), __( 'To upload a project. Instructor access can be granted by a Lead Instructor or site administrator.', 'unfold' ), $body, $foot );
 	}
 }

@@ -55,7 +55,7 @@ class Unfold_Session {
 			. ( $title ? '<h2 class="ufsr-title">' . esc_html( $title ) . '</h2>' : '' )
 			. '<div class="ufsr-grid">'
 			. '<figure class="ufsr-pane ufsr-cam"><canvas aria-label="' . esc_attr__( 'Front camera', 'unfold' ) . '" role="img"></canvas><figcaption>' . esc_html__( 'Front camera', 'unfold' ) . '</figcaption></figure>'
-			. '<figure class="ufsr-pane ufsr-lidar"><div class="ufsr-3d" aria-label="' . esc_attr__( 'LiDAR point cloud around the car. Drag to turn it.', 'unfold' ) . '" role="img"></div>'
+			. '<figure class="ufsr-pane ufsr-lidar"><div class="ufsr-3d" tabindex="0" role="region" aria-label="' . esc_attr__( 'LiDAR point cloud around the car. Drag or use arrow keys to turn, plus and minus to zoom, 0 to reset.', 'unfold' ) . '"></div>'
 			. '<figcaption><span>' . esc_html__( 'LiDAR', 'unfold' ) . '</span><span class="ufsr-seg" role="group" aria-label="' . esc_attr__( 'Point colour', 'unfold' ) . '">'
 			. '<button type="button" data-color="height" aria-pressed="true">' . esc_html__( 'Height', 'unfold' ) . '</button>'
 			. '<button type="button" data-color="refl" aria-pressed="false">' . esc_html__( 'Reflectivity', 'unfold' ) . '</button></span></figcaption></figure>'

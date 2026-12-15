@@ -36,11 +36,38 @@ class Unfold_Portals {
 	public static function init() {
 		add_action( 'init', array( __CLASS__, 'ensure_pages' ), 40 );
 		add_action( 'init', array( __CLASS__, 'register_assets' ), 20 ); // Early: block themes render shortcodes before wp_enqueue_scripts.
+		add_action( 'init', array( __CLASS__, 'handle_actions' ) );
 		add_shortcode( 'unfold_workspace', array( __CLASS__, 'workspace' ) );
 		add_shortcode( 'unfold_student_portal', array( __CLASS__, 'workspace' ) ); // Old page content.
 		add_shortcode( 'unfold_instructor_portal', array( __CLASS__, 'instructor' ) );
 		add_shortcode( 'unfold_account_link', array( __CLASS__, 'account_link' ) );
 		add_action( 'template_redirect', array( __CLASS__, 'gate' ) );
+	}
+
+	/** Handle nonce-verified portal form actions (e.g., discarding an unsubmitted draft). */
+	public static function handle_actions() {
+		if ( 'POST' !== ( $_SERVER['REQUEST_METHOD'] ?? '' ) ) { // phpcs:ignore WordPress.Security.NonceVerification
+			return;
+		}
+		$action = isset( $_POST['unfold_portal_action'] ) && is_string( $_POST['unfold_portal_action'] ) ? sanitize_key( wp_unslash( $_POST['unfold_portal_action'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification
+		if ( 'trash_project' !== $action || ! is_user_logged_in() ) {
+			return;
+		}
+		$id    = absint( $_POST['project_id'] ?? 0 ); // phpcs:ignore WordPress.Security.NonceVerification
+		$nonce = isset( $_POST['_unfold_trash_nonce'] ) && is_string( $_POST['_unfold_trash_nonce'] ) ? sanitize_text_field( wp_unslash( $_POST['_unfold_trash_nonce'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification
+		if ( ! $id || ! wp_verify_nonce( $nonce, 'unfold_trash_project_' . $id ) ) {
+			return;
+		}
+		if ( Unfold_Post_Type::TYPE !== get_post_type( $id ) || ! Unfold_Workflow::is_owner( $id ) ) {
+			return;
+		}
+		$state = Unfold_Workflow::state( $id );
+		if ( ! in_array( $state, array( 'queued', 'failed', 'review', 'changes' ), true ) ) {
+			return;
+		}
+		wp_trash_post( $id );
+		wp_safe_redirect( self::url( 'workspace', array( 'deleted' => '1' ) ) );
+		exit;
 	}
 
 	public static function state_label( $state, $for = 0 ) {
@@ -132,11 +159,19 @@ class Unfold_Portals {
 	}
 
 	private static function shell( $title, $subtitle, $body, $tabs = '' ) {
-		$u = wp_get_current_user();
+		$u         = wp_get_current_user();
+		$is_inst   = current_user_can( Unfold_Accounts::CAP_REVIEW );
+		$switcher  = '';
+		if ( $is_inst && ! self::is_page( 'instructor' ) ) {
+			$switcher = '<a class="uf-portal-switch" href="' . esc_url( self::url( 'instructor' ) ) . '">' . esc_html__( 'Instructor portal', 'unfold' ) . '</a>';
+		} elseif ( current_user_can( Unfold_Accounts::CAP_SUBMIT ) && self::is_page( 'instructor' ) ) {
+			$switcher = '<a class="uf-portal-switch" href="' . esc_url( self::url( 'workspace' ) ) . '">' . esc_html__( 'Workspace', 'unfold' ) . '</a>';
+		}
 		return '<div class="unfold uf-portal">'
-			. '<header class="uf-portal-head"><div><p class="uf-kicker">' . esc_html( $subtitle ) . '</p><h1 class="uf-portal-title">' . esc_html( $title ) . '</h1></div>'
+			. '<div class="uf-portal-head"><div><p class="uf-kicker">' . esc_html( $subtitle ) . '</p><h1 class="uf-portal-title">' . esc_html( $title ) . '</h1></div>'
 			. '<div class="uf-portal-user"><span class="uf-avatar" aria-hidden="true">' . esc_html( mb_strtoupper( mb_substr( $u->display_name, 0, 1 ) ) ) . '</span><span>' . esc_html( $u->display_name ) . '</span>'
-			. '<a href="' . esc_url( wp_logout_url( home_url( '/' ) ) ) . '">' . esc_html__( 'Sign out', 'unfold' ) . '</a></div></header>'
+			. $switcher
+			. '<a href="' . esc_url( wp_logout_url( home_url( '/' ) ) ) . '">' . esc_html__( 'Sign out', 'unfold' ) . '</a></div></div>'
 			. $tabs . $body . '</div>';
 	}
 
@@ -204,45 +239,56 @@ class Unfold_Portals {
 		);
 		$list = '';
 		foreach ( get_posts( array( 'post_type' => Unfold_Post_Type::TYPE, 'post_status' => 'any', 'author' => get_current_user_id(), 'numberposts' => -1, 'orderby' => 'modified' ) ) as $p ) {
-			$state = Unfold_Workflow::state( $p->ID );
+			$state   = Unfold_Workflow::state( $p->ID );
+			$discard = '';
+			if ( in_array( $state, array( 'queued', 'failed', 'review', 'changes' ), true ) ) {
+				$discard = '<form method="post" class="uf-proj-discard" data-uf-discard-form>'
+					. wp_nonce_field( 'unfold_trash_project_' . $p->ID, '_unfold_trash_nonce', true, false )
+					. '<input type="hidden" name="unfold_portal_action" value="trash_project">'
+					. '<input type="hidden" name="project_id" value="' . esc_attr( $p->ID ) . '">'
+					. '<button type="submit" class="uf-link-btn uf-proj-discard-btn" data-uf-discard-btn aria-label="' . esc_attr( sprintf( __( 'Discard draft %s', 'unfold' ), get_the_title( $p ) ) ) . '">' . esc_html__( 'Discard draft', 'unfold' ) . '</button>'
+					. '</form>';
+			}
 			$list .= '<li class="uf-proj"><a class="uf-proj-link" href="' . esc_url( self::url( 'workspace', array( 'project' => $p->ID ) ) ) . '">'
 				. '<span class="uf-state uf-state--' . esc_attr( $state ) . '">' . esc_html( self::state_label( $state ) ) . '</span>'
 				. '<h2 class="uf-proj-title">' . esc_html( get_the_title( $p ) ) . '</h2>'
 				. '<p class="uf-proj-next">' . esc_html( $next_step[ $state ] ?? '' ) . '</p>'
 				. '<p class="uf-proj-meta">' . esc_html( sprintf( __( 'Updated %s ago', 'unfold' ), human_time_diff( (int) get_post_timestamp( $p, 'modified' ) ) ) ) . '</p>'
-				. '</a></li>';
+				. '</a>' . $discard . '</li>';
 		}
 
+		$deleted_notice = ! empty( $_GET['deleted'] ) ? '<div class="uf-alert uf-alert--ok" role="status">' . esc_html__( 'Draft discarded.', 'unfold' ) . '</div>' : ''; // phpcs:ignore WordPress.Security.NonceVerification
 		$links = Unfold_Settings::chat_links();
-		$body  = '<section class="uf-upload" id="uf-upload" aria-labelledby="uf-upload-h">'
+		$body  = $deleted_notice . '<section class="uf-upload" id="uf-upload" aria-labelledby="uf-upload-h">'
 			. '<h2 id="uf-upload-h" class="uf-h2">' . esc_html__( 'Upload a project', 'unfold' ) . '</h2>'
 			. '<p class="uf-muted">' . esc_html__( 'Use your own ChatGPT Plus, Claude Pro, or Gemini subscription (recommended — zero API key or rate limits), or switch to a Free / Paid API key.', 'unfold' ) . '</p>'
 			. '<div class="uf-mode-tabs" role="tablist" aria-label="' . esc_attr__( 'Extraction mode', 'unfold' ) . '">'
-				. '<button type="button" class="uf-mode-tab is-active" role="tab" aria-selected="true" data-uf-upload-tab="subscription">'
+				. '<button type="button" id="uf-tab-subscription" class="uf-mode-tab is-active" role="tab" aria-selected="true" aria-controls="uf-panel-subscription" tabindex="0" data-uf-upload-tab="subscription">'
 					. '<span>' . esc_html__( 'Use My AI Subscription', 'unfold' ) . '</span>'
 					. '<span class="uf-mode-badge">' . esc_html__( 'Default · No API Key', 'unfold' ) . '</span>'
 				. '</button>'
-				. '<button type="button" class="uf-mode-tab" role="tab" aria-selected="false" data-uf-upload-tab="api">'
+				. '<button type="button" id="uf-tab-api" class="uf-mode-tab" role="tab" aria-selected="false" aria-controls="uf-panel-api" tabindex="-1" data-uf-upload-tab="api">'
 					. '<span>' . esc_html__( 'Use API Key (Free or Paid)', 'unfold' ) . '</span>'
 				. '</button>'
 			. '</div>'
-			. '<div class="uf-upload-panel" data-uf-upload-panel="subscription">'
+			. '<div class="uf-upload-panel" id="uf-panel-subscription" role="tabpanel" aria-labelledby="uf-tab-subscription" tabindex="0" data-uf-upload-panel="subscription">'
 				. '<div class="uf-chat-import uf-chat-card" data-uf-chat-import>'
 					. '<label class="uf-drop uf-chat-drop" data-uf-chat-drop><input type="file" accept=".pdf,.docx,.zip,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/zip" class="screen-reader-text">'
-					. '<span class="uf-drop-icon" aria-hidden="true">⤒</span><strong>' . esc_html__( 'Drop your QCar 2 ZIP or report here', 'unfold' ) . '</strong><span>' . esc_html__( 'Scans your images & CSVs locally — no API key needed — then gives you a 1-click prompt for ChatGPT, Claude, or Gemini.', 'unfold' ) . '</span></label>'
+					. '<span class="uf-drop-icon" aria-hidden="true">⤒</span><strong>' . esc_html__( 'Drop your QCar 2 ZIP or report here', 'unfold' ) . '</strong><span>' . esc_html__( 'Step 1: Unfold catalogs your images & CSVs (no API key needed). Step 2: Copy a 1-click prompt for ChatGPT, Claude, or Gemini and paste the JSON reply.', 'unfold' ) . '</span></label>'
 					. '<div class="uf-progress" data-uf-chat-progress hidden><div class="uf-progress-bar"><span></span></div><p data-uf-chat-progress-text></p></div>'
 					. '<details class="uf-chat-alt">'
 						. '<summary>' . esc_html__( 'Or import JSON directly without uploading files', 'unfold' ) . '</summary>'
 						. '<div class="uf-chat-alt-body">'
 							. '<div class="uf-ai-bar">'
 								. '<div class="uf-ai-seg" role="group" aria-label="' . esc_attr__( 'Choose AI chat', 'unfold' ) . '">'
-									. '<button type="button" class="is-active" data-uf-ai-pick="chatgpt" data-uf-url="' . esc_url( $links['chatgpt'] ) . '">ChatGPT</button>'
-									. '<button type="button" data-uf-ai-pick="claude" data-uf-url="' . esc_url( $links['claude'] ) . '">Claude</button>'
-									. '<button type="button" data-uf-ai-pick="gemini" data-uf-url="' . esc_url( $links['gemini'] ) . '">Gemini</button>'
+									. '<button type="button" class="is-active" aria-pressed="true" data-uf-ai-pick="chatgpt" data-uf-url="' . esc_url( $links['chatgpt'] ) . '">ChatGPT</button>'
+									. '<button type="button" aria-pressed="false" data-uf-ai-pick="claude" data-uf-url="' . esc_url( $links['claude'] ) . '">Claude</button>'
+									. '<button type="button" aria-pressed="false" data-uf-ai-pick="gemini" data-uf-url="' . esc_url( $links['gemini'] ) . '">Gemini</button>'
 								. '</div>'
 								. '<button type="button" class="uf-btn" data-uf-copy-open="' . esc_url( $links['chatgpt'] ) . '">' . esc_html__( 'Open in ChatGPT ↗', 'unfold' ) . '</button>'
-								. '<button type="button" class="uf-btn uf-btn--ghost" data-uf-copy-prompt>' . esc_html__( 'Copy prompt', 'unfold' ) . '</button>'
 								. '<span class="uf-link-row">'
+									. '<button type="button" class="uf-link-btn" data-uf-copy-prompt>' . esc_html__( 'Copy prompt', 'unfold' ) . '</button>'
+									. '<span aria-hidden="true">·</span>'
 									. '<button type="button" class="uf-link-btn" data-uf-download-prompt>' . esc_html__( 'Download .txt', 'unfold' ) . '</button>'
 								. '</span>'
 							. '</div>'
@@ -265,7 +311,7 @@ class Unfold_Portals {
 					. '<div class="uf-alert uf-alert--error" data-uf-chat-error role="alert" hidden></div>'
 				. '</div>'
 			. '</div>'
-			. '<div class="uf-upload-panel" data-uf-upload-panel="api" hidden>'
+			. '<div class="uf-upload-panel" id="uf-panel-api" role="tabpanel" aria-labelledby="uf-tab-api" tabindex="0" data-uf-upload-panel="api" hidden>'
 				. '<div class="uf-ai-box" data-uf-ai></div>'
 				. '<label class="uf-drop" data-uf-drop><input type="file" accept=".pdf,.docx,.zip,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/zip" class="screen-reader-text">'
 				. '<span class="uf-drop-icon" aria-hidden="true">⤒</span><strong>' . esc_html__( 'Drop your Report (PDF / Word) or ZIP here', 'unfold' ) . '</strong><span>' . esc_html__( 'PDF, DOCX, or ZIP · up to 1 GB', 'unfold' ) . '</span></label>'
@@ -288,9 +334,29 @@ class Unfold_Portals {
 		}
 		wp_enqueue_style( 'unfold-portal' );
 		wp_enqueue_script( 'unfold-instructor' );
-		wp_localize_script( 'unfold-instructor', 'UNFOLD_PORTAL', array( 'rest' => esc_url_raw( rest_url( Unfold_Rest::NS ) ), 'nonce' => wp_create_nonce( 'wp_rest' ) ) );
+		$o         = Unfold_Stats::overview();
+		$review    = absint( $_GET['review'] ?? 0 ); // phpcs:ignore WordPress.Security.NonceVerification
+		$queue_url = self::url( 'instructor', array( 'tab' => 'queue' ) );
+		$next_url  = '';
+		if ( $review ) {
+			foreach ( $o['queue'] as $qr ) {
+				if ( (int) $qr['id'] !== $review ) {
+					$next_url = self::url( 'instructor', array( 'review' => $qr['id'] ) );
+					break;
+				}
+			}
+		}
+		wp_localize_script(
+			'unfold-instructor',
+			'UNFOLD_PORTAL',
+			array(
+				'rest'          => esc_url_raw( rest_url( Unfold_Rest::NS ) ),
+				'nonce'         => wp_create_nonce( 'wp_rest' ),
+				'queueUrl'      => $queue_url,
+				'nextReviewUrl' => $next_url,
+			)
+		);
 
-		$review = absint( $_GET['review'] ?? 0 ); // phpcs:ignore WordPress.Security.NonceVerification
 		if ( $review && Unfold_Post_Type::TYPE === get_post_type( $review ) ) {
 			return self::review_screen( $review );
 		}
@@ -300,7 +366,6 @@ class Unfold_Portals {
 		}
 
 		$tab  = sanitize_key( $_GET['tab'] ?? 'overview' ); // phpcs:ignore WordPress.Security.NonceVerification
-		$o    = Unfold_Stats::overview();
 		$tabs = array(
 			'overview' => __( 'Overview', 'unfold' ),
 			'queue'    => sprintf( __( 'Waiting for review (%d)', 'unfold' ), count( $o['queue'] ) ),
@@ -310,11 +375,11 @@ class Unfold_Portals {
 		if ( Unfold_Accounts::can_manage_roles() ) {
 			$tabs['team'] = __( 'Team & roles', 'unfold' );
 		}
-		$nav = '<nav class="uf-ptabs" aria-label="' . esc_attr__( 'Instructor menu', 'unfold' ) . '">';
+		$nav = '<div class="uf-ptabs-bar"><nav class="uf-ptabs" aria-label="' . esc_attr__( 'Instructor menu', 'unfold' ) . '">';
 		foreach ( $tabs as $k => $label ) {
 			$nav .= '<a href="' . esc_url( self::url( 'instructor', array( 'tab' => $k ) ) ) . '"' . ( $k === $tab ? ' aria-current="page"' : '' ) . '>' . esc_html( $label ) . '</a>';
 		}
-		$nav .= '<a class="uf-ptabs-action" href="' . esc_url( self::url( 'workspace' ) ) . '">' . esc_html__( '+ Upload a project', 'unfold' ) . '</a></nav>';
+		$nav .= '</nav><a class="uf-btn uf-btn--sm uf-btn--ghost uf-ptabs-action" href="' . esc_url( self::url( 'workspace' ) ) . '">' . esc_html__( '+ Upload a project', 'unfold' ) . '</a></div>';
 
 		if ( 'queue' === $tab ) {
 			$body = self::queue_table( $o['queue'] );
@@ -409,10 +474,25 @@ class Unfold_Portals {
 			return '<p class="uf-muted">' . esc_html__( 'No projects yet.', 'unfold' ) . '</p>';
 		}
 		usort( $rows, static function ( $a, $b ) { return $b['modified'] <=> $a['modified']; } );
-		$out = '<div class="uf-table-wrap"><table class="uf-table"><thead><tr><th scope="col">' . esc_html__( 'Project', 'unfold' ) . '</th><th scope="col">' . esc_html__( 'Status', 'unfold' ) . '</th><th scope="col">' . esc_html__( 'Owner', 'unfold' ) . '</th><th scope="col">' . esc_html__( 'Reviewer', 'unfold' ) . '</th><th scope="col">' . esc_html__( 'Updated', 'unfold' ) . '</th><th scope="col"></th></tr></thead><tbody>';
+		$out = '<div class="uf-table-tools" data-uf-table-tools="projects">'
+			. '<label class="uf-field uf-table-search"><span class="screen-reader-text">' . esc_html__( 'Search projects', 'unfold' ) . '</span>'
+			. '<input type="search" placeholder="' . esc_attr__( 'Search project, owner, or reviewer…', 'unfold' ) . '" data-uf-table-search></label>'
+			. '<label class="uf-field uf-table-filter"><span class="screen-reader-text">' . esc_html__( 'Filter by status', 'unfold' ) . '</span>'
+			. '<select data-uf-table-filter>'
+				. '<option value="">' . esc_html__( 'All statuses', 'unfold' ) . '</option>'
+				. '<option value="submitted">' . esc_html__( 'Waiting for review', 'unfold' ) . '</option>'
+				. '<option value="changes">' . esc_html__( 'Returned with notes', 'unfold' ) . '</option>'
+				. '<option value="approved">' . esc_html__( 'Published', 'unfold' ) . '</option>'
+				. '<option value="review">' . esc_html__( 'Being prepared', 'unfold' ) . '</option>'
+				. '<option value="failed">' . esc_html__( 'Extraction failed', 'unfold' ) . '</option>'
+			. '</select></label>'
+			. '<span class="uf-table-count uf-muted" data-uf-table-count aria-live="polite"></span>'
+			. '</div>'
+			. '<div class="uf-table-wrap"><table class="uf-table" data-uf-filter-table="projects"><thead><tr><th scope="col">' . esc_html__( 'Project', 'unfold' ) . '</th><th scope="col">' . esc_html__( 'Status', 'unfold' ) . '</th><th scope="col">' . esc_html__( 'Owner', 'unfold' ) . '</th><th scope="col">' . esc_html__( 'Reviewer', 'unfold' ) . '</th><th scope="col">' . esc_html__( 'Updated', 'unfold' ) . '</th><th scope="col"></th></tr></thead><tbody>';
 		foreach ( $rows as $r ) {
-			$rev = $r['reviewer_name'] ? $r['reviewer_name'] : '—';
-			$out .= '<tr><td data-label="' . esc_attr__( 'Project', 'unfold' ) . '"><strong>' . esc_html( $r['title'] ) . '</strong>' . ( $r['url'] ? '<br><a href="' . esc_url( $r['url'] ) . '">' . esc_html__( 'View live', 'unfold' ) . ' ↗</a>' : '' ) . '</td>'
+			$rev    = $r['reviewer_name'] ? $r['reviewer_name'] : '—';
+			$search = strtolower( $r['title'] . ' ' . $r['owner'] . ' ' . $rev );
+			$out   .= '<tr data-uf-filter-val="' . esc_attr( $r['state'] ) . '" data-uf-search-val="' . esc_attr( $search ) . '"><td data-label="' . esc_attr__( 'Project', 'unfold' ) . '"><strong>' . esc_html( $r['title'] ) . '</strong>' . ( $r['url'] ? '<br><a href="' . esc_url( $r['url'] ) . '">' . esc_html__( 'View live', 'unfold' ) . ' ↗</a>' : '' ) . '</td>'
 				. '<td data-label="' . esc_attr__( 'Status', 'unfold' ) . '"><span class="uf-state uf-state--' . esc_attr( $r['state'] ) . '">' . esc_html( self::state_label( $r['state'], 1 ) ) . '</span></td>'
 				. '<td data-label="' . esc_attr__( 'Owner', 'unfold' ) . '">' . esc_html( $r['owner'] ) . '</td>'
 				. '<td data-label="' . esc_attr__( 'Reviewer', 'unfold' ) . '">' . esc_html( $rev ) . '</td>'
@@ -431,7 +511,19 @@ class Unfold_Portals {
 		if ( ! $users ) {
 			return $out . '<p class="uf-muted">' . esc_html__( 'No member accounts registered yet.', 'unfold' ) . '</p></section>';
 		}
-		$out .= '<div class="uf-table-wrap"><table class="uf-table"><thead><tr><th scope="col">' . esc_html__( 'Name', 'unfold' ) . '</th><th scope="col">' . esc_html__( 'Email', 'unfold' ) . '</th><th scope="col">' . esc_html__( 'Account', 'unfold' ) . '</th><th scope="col">' . esc_html__( 'Role & review authority', 'unfold' ) . '</th></tr></thead><tbody>';
+		$out .= '<div class="uf-table-tools" data-uf-table-tools="team">'
+			. '<label class="uf-field uf-table-search"><span class="screen-reader-text">' . esc_html__( 'Search team members', 'unfold' ) . '</span>'
+			. '<input type="search" placeholder="' . esc_attr__( 'Search name or email…', 'unfold' ) . '" data-uf-table-search></label>'
+			. '<label class="uf-field uf-table-filter"><span class="screen-reader-text">' . esc_html__( 'Filter by role', 'unfold' ) . '</span>'
+			. '<select data-uf-table-filter>'
+				. '<option value="">' . esc_html__( 'All roles', 'unfold' ) . '</option>'
+				. '<option value="lead">' . esc_html__( 'Lead Instructor', 'unfold' ) . '</option>'
+				. '<option value="instructor">' . esc_html__( 'Instructor', 'unfold' ) . '</option>'
+				. '<option value="member">' . esc_html__( 'Member', 'unfold' ) . '</option>'
+			. '</select></label>'
+			. '<span class="uf-table-count uf-muted" data-uf-table-count aria-live="polite"></span>'
+			. '</div>'
+			. '<div class="uf-table-wrap"><table class="uf-table" data-uf-filter-table="team"><thead><tr><th scope="col">' . esc_html__( 'Name', 'unfold' ) . '</th><th scope="col">' . esc_html__( 'Email', 'unfold' ) . '</th><th scope="col">' . esc_html__( 'Account', 'unfold' ) . '</th><th scope="col">' . esc_html__( 'Role & review authority', 'unfold' ) . '</th></tr></thead><tbody>';
 		foreach ( $users as $u ) {
 			$is_primary_lead = Unfold_Accounts::is_designated_lead_email( $u['email'] );
 			$locked          = $u['is_self'] || $is_primary_lead || ( 'lead' === $u['role'] && ! $is_admin ) || ! $u['verified'];
@@ -442,7 +534,7 @@ class Unfold_Portals {
 			if ( $is_admin || 'lead' === $u['role'] ) {
 				$opts['lead'] = array( 'unfold_lead_instructor', __( 'Lead Instructor (full access + roles)', 'unfold' ) );
 			}
-			$sel = '<select class="uf-role-select" data-uf-role-select data-user-id="' . esc_attr( $u['id'] ) . '"' . ( $locked ? ' disabled' : '' ) . '>';
+			$sel = '<select class="uf-role-select" data-uf-role-select data-user-id="' . esc_attr( $u['id'] ) . '" data-user-name="' . esc_attr( $u['name'] ) . '" aria-label="' . esc_attr( sprintf( __( 'Role and review authority for %s', 'unfold' ), $u['name'] ) ) . '"' . ( $locked ? ' disabled' : '' ) . '>';
 			foreach ( $opts as $k => $pair ) {
 				$sel .= '<option value="' . esc_attr( $pair[0] ) . '"' . ( $k === $u['role'] ? ' selected' : '' ) . '>' . esc_html( $pair[1] ) . '</option>';
 			}
@@ -458,12 +550,39 @@ class Unfold_Portals {
 			} else {
 				$status = '<span class="uf-state">' . esc_html__( 'Member', 'unfold' ) . '</span>';
 			}
-			$out .= '<tr><td data-label="' . esc_attr__( 'Name', 'unfold' ) . '"><strong>' . esc_html( $u['name'] ) . '</strong>' . ( $u['is_self'] ? ' <span class="uf-muted">(' . esc_html__( 'you', 'unfold' ) . ')</span>' : '' ) . '</td>'
+			$search = strtolower( $u['name'] . ' ' . $u['email'] );
+			$out .= '<tr data-uf-filter-val="' . esc_attr( $u['role'] ) . '" data-uf-search-val="' . esc_attr( $search ) . '"><td data-label="' . esc_attr__( 'Name', 'unfold' ) . '"><strong>' . esc_html( $u['name'] ) . '</strong>' . ( $u['is_self'] ? ' <span class="uf-muted">(' . esc_html__( 'you', 'unfold' ) . ')</span>' : '' ) . '</td>'
 				. '<td data-label="' . esc_attr__( 'Email', 'unfold' ) . '">' . esc_html( $u['email'] ) . '</td>'
 				. '<td data-label="' . esc_attr__( 'Account', 'unfold' ) . '">' . $status . '</td>'
 				. '<td data-label="' . esc_attr__( 'Role & review authority', 'unfold' ) . '" class="uf-role-cell">' . $sel . '<span class="uf-role-msg" aria-live="polite"></span></td></tr>';
 		}
 		return $out . '</tbody></table></div></section>';
+	}
+
+	private static function tracked_counts( $node, &$counts = null ) {
+		if ( null === $counts ) {
+			$counts = array( 'total' => 0, 'confirmed' => 0, 'na' => 0, 'unconfirmed' => 0 );
+		}
+		if ( ! is_array( $node ) ) {
+			return $counts;
+		}
+		if ( array_key_exists( 'value', $node ) && array_key_exists( 'status', $node ) && array_key_exists( 'source_ref', $node ) ) {
+			$counts['total']++;
+			if ( 'confirmed' === $node['status'] ) {
+				$counts['confirmed']++;
+			} elseif ( 'missing_confirmed' === $node['status'] ) {
+				$counts['na']++;
+			} else {
+				$counts['unconfirmed']++;
+			}
+			return $counts;
+		}
+		foreach ( $node as $v ) {
+			if ( is_array( $v ) ) {
+				self::tracked_counts( $v, $counts );
+			}
+		}
+		return $counts;
 	}
 
 	/** The instructor only decides: accept, or return with notes. */
@@ -486,8 +605,9 @@ class Unfold_Portals {
 		}
 		wp_enqueue_script( 'unfold-project' );
 
+		$events    = Unfold_Workflow::events( $id );
 		$submitted = null;
-		foreach ( array_reverse( Unfold_Workflow::events( $id ) ) as $e ) {
+		foreach ( array_reverse( $events ) as $e ) {
 			if ( 'state' === $e['action'] && 'submitted' === ( $e['to'] ?? '' ) ) {
 				$submitted = $e['t'];
 				break;
@@ -498,11 +618,21 @@ class Unfold_Portals {
 		$rev_name  = $rev_id ? Unfold_Workflow::reviewer_name( $id ) : __( 'Lead / Unassigned', 'unfold' );
 		$can_act   = Unfold_Workflow::can_review( $id );
 		$can_roles = Unfold_Accounts::can_manage_roles();
+		$counts    = $data ? self::tracked_counts( $data ) : array( 'total' => 0, 'confirmed' => 0, 'na' => 0, 'unconfirmed' => 0 );
+		$errs      = Unfold_Store::get_errors( $id );
 
 		$side  = '<aside class="uf-review-side"><div class="uf-review-card">';
 		$side .= '<p><span class="uf-state uf-state--' . esc_attr( $state ) . '">' . esc_html( self::state_label( $state, 1 ) ) . '</span></p>';
-		$side .= '<p class="uf-muted">' . esc_html( ( $owner ? $owner->display_name : '—' ) . ( $submitted ? ' · ' . sprintf( __( 'submitted %s ago', 'unfold' ), human_time_diff( $submitted ) ) : '' ) ) . '</p>';
-		$side .= '<p class="uf-muted"><strong>' . esc_html__( 'Reviewer:', 'unfold' ) . '</strong> ' . esc_html( $rev_name ) . '</p>';
+		$side .= '<dl class="uf-kv">';
+		$side .= '<dt>' . esc_html__( 'Submitted by', 'unfold' ) . '</dt><dd>' . esc_html( ( $owner ? $owner->display_name : '—' ) . ( $submitted ? ' · ' . sprintf( __( '%s ago', 'unfold' ), human_time_diff( $submitted ) ) : '' ) ) . '</dd>';
+		$side .= '<dt>' . esc_html__( 'Reviewer', 'unfold' ) . '</dt><dd>' . esc_html( $rev_name ) . '</dd>';
+		if ( $counts['total'] > 0 ) {
+			$side .= '<dt>' . esc_html__( 'Student value check', 'unfold' ) . '</dt><dd>'
+				. esc_html( sprintf( __( '%1$d confirmed · %2$d unconfirmed · %3$d N/A (of %4$d)', 'unfold' ), $counts['confirmed'], $counts['unconfirmed'], $counts['na'], $counts['total'] ) )
+				. '</dd>';
+		}
+		$side .= '<dt>' . esc_html__( 'Validation notes', 'unfold' ) . '</dt><dd>' . esc_html( $errs ? sprintf( _n( '%d note', '%d notes', count( $errs ), 'unfold' ), count( $errs ) ) : __( 'None', 'unfold' ) ) . '</dd>';
+		$side .= '</dl>';
 		if ( $can_roles && ! Unfold_Workflow::author_is_reviewer( $id ) ) {
 			$side .= '<form class="uf-assign-form" data-uf-assign="' . esc_attr( $id ) . '"><label class="uf-field"><span>' . esc_html__( 'Assign reviewer', 'unfold' ) . '</span><select name="reviewer_id"><option value="0">' . esc_html__( 'Lead / Unassigned', 'unfold' ) . '</option>';
 			foreach ( Unfold_Accounts::reviewers() as $rv ) {
@@ -513,7 +643,7 @@ class Unfold_Portals {
 		if ( $can_act ) {
 			$side .= '<form class="uf-decision" data-uf-decision="' . esc_attr( $id ) . '">';
 			if ( 'approved' === $state ) {
-				$side .= '<p>' . esc_html__( 'This project is live.', 'unfold' ) . '</p><label class="uf-field"><span>' . esc_html__( 'Notes (optional)', 'unfold' ) . '</span><textarea name="note" rows="3"></textarea></label>'
+				$side .= '<p>' . esc_html__( 'This project is live.', 'unfold' ) . '</p><label class="uf-field"><span>' . esc_html__( 'Notes for the owner', 'unfold' ) . '</span><textarea name="note" rows="3" placeholder="' . esc_attr__( 'Explain what needs updating before taking offline.', 'unfold' ) . '"></textarea></label>'
 					. '<div class="uf-decision-btns"><button class="uf-btn uf-btn--ghost" type="submit" name="decision" value="unpublish">' . esc_html__( 'Take offline and return with notes', 'unfold' ) . '</button></div>';
 			} elseif ( 'submitted' === $state ) {
 				$side .= '<label class="uf-field"><span>' . esc_html__( 'Notes', 'unfold' ) . '</span><textarea name="note" rows="5" placeholder="' . esc_attr__( 'Needed when you return the project. Optional when you accept.', 'unfold' ) . '"></textarea></label>'
@@ -528,6 +658,18 @@ class Unfold_Portals {
 		}
 		if ( $last && '' !== $last['note'] ) {
 			$side .= '<p class="uf-last-note"><span class="uf-muted">' . esc_html__( 'Last notes:', 'unfold' ) . '</span> ' . esc_html( $last['note'] ) . '</p>';
+		}
+		if ( $events ) {
+			$side .= '<details class="uf-hist-wrap"><summary>' . esc_html( sprintf( __( 'History (%d)', 'unfold' ), count( $events ) ) ) . '</summary><ul class="uf-hist">';
+			foreach ( array_reverse( $events ) as $ev ) {
+				$actor = ! empty( $ev['user'] ) ? get_userdata( (int) $ev['user'] ) : null;
+				$who   = $actor ? $actor->display_name : __( 'System', 'unfold' );
+				$what  = 'state' === ( $ev['action'] ?? '' ) ? sprintf( __( 'Moved to %s', 'unfold' ), self::state_label( $ev['to'] ?? '', 1 ) ) : ucfirst( (string) ( $ev['action'] ?? '' ) );
+				$side .= '<li><span class="uf-hist-what">' . esc_html( $what ) . '</span><span class="uf-hist-meta">' . esc_html( $who . ' · ' . sprintf( __( '%s ago', 'unfold' ), human_time_diff( (int) ( $ev['t'] ?? time() ) ) ) ) . '</span>'
+					. ( ! empty( $ev['note'] ) ? '<span class="uf-hist-note">' . esc_html( $ev['note'] ) . '</span>' : '' )
+					. '</li>';
+			}
+			$side .= '</ul></details>';
 		}
 		$side .= '</div></aside>';
 

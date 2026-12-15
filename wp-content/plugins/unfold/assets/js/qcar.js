@@ -173,7 +173,8 @@
 		opts = opts || {};
 		const used = opts.used ? new Set( opts.used ) : null;
 		stage.classList.add( 'ufq' );
-		const cvs = document.createElement( 'canvas' ); cvs.className = 'ufq-gl'; cvs.setAttribute( 'aria-label', 'QCar 2. Drag to turn it, tap a part.' );
+		const reducedMotion = !!( window.matchMedia && window.matchMedia( '(prefers-reduced-motion: reduce)' ).matches );
+		const cvs = document.createElement( 'canvas' ); cvs.className = 'ufq-gl'; cvs.tabIndex = 0; cvs.setAttribute( 'role', 'application' ); cvs.setAttribute( 'aria-roledescription', '3D car explorer' ); cvs.setAttribute( 'aria-label', 'QCar 2. Drag or use arrow keys to turn it, tap a part.' );
 		const leaders = document.createElementNS( 'http://www.w3.org/2000/svg', 'svg' ); leaders.setAttribute( 'class', 'ufq-leaders' ); leaders.setAttribute( 'aria-hidden', 'true' );
 		const labelsEl = document.createElement( 'div' ); labelsEl.className = 'ufq-labels';
 		const dock = document.createElement( 'div' ); dock.className = 'ufq-dock';
@@ -182,7 +183,7 @@
 		stage.append( dock );
 		const slider = dock.querySelector( '.ufq-slider' ), btn = dock.querySelector( '.ufq-btn' );
 
-		let t = 0, target = 0, autoSpin = true, userZoomed = false, focusSet = null, focusFrom = null, picked = null, pulse = 0;
+		let t = 0, target = 0, autoSpin = ! reducedMotion, userZoomed = false, focusSet = null, focusFrom = null, picked = null, pulse = 0;
 		let stageW = 0, stageH = 0, leaderOrigin = null, paused = false, destroyed = false, rafId = 0, ro = null;
 		const parts = {};
 		let three = null;
@@ -265,11 +266,29 @@
 		function placeLabels() {
 			const w = stageW, h = stageH, show = Math.max( 0, Math.min( 1, ( t - .55 ) / .35 ) ), v = three.v;
 			if ( ! w || ! h ) return;
+			const placed = [], padX = 56, minY = 24, maxY = Math.max( 24, h - 78 );
 			for ( const id in parts ) {
 				const p = parts[ id ]; if ( ! p.label ) continue;
 				if ( id === 'chassis' ) v.set( -.9, .42, 1.05 ); else { const a = ANCHOR[ id ] || [ 0, .3, 0 ]; v.set( a[ 0 ], a[ 1 ], a[ 2 ] ).add( p.pieces[ 0 ].obj.position ); }
 				v.project( three.camera );
-				p.sx = ( v.x * .5 + .5 ) * w; p.sy = ( -v.y * .5 + .5 ) * h;
+				if ( v.z > 1 || show <= .05 ) {
+					p.label.hidden = true;
+					p.label.setAttribute( 'aria-hidden', 'true' );
+					p.label.tabIndex = -1;
+					continue;
+				}
+				p.label.hidden = false;
+				p.label.removeAttribute( 'aria-hidden' );
+				let sx = Math.max( padX, Math.min( w - padX, ( v.x * .5 + .5 ) * w ) );
+				let sy = Math.max( minY, Math.min( maxY, ( -v.y * .5 + .5 ) * h ) );
+				for ( let tries = 0; tries < 6; tries++ ) {
+					const hit = placed.find( q => Math.abs( q.x - sx ) < 104 && Math.abs( q.y - sy ) < 26 );
+					if ( ! hit ) break;
+					const dir = sy <= hit.y ? -1 : 1;
+					sy = Math.max( minY, Math.min( maxY, hit.y + dir * 28 ) );
+				}
+				placed.push( { x: sx, y: sy } );
+				p.sx = sx; p.sy = sy;
 				const vis = ( focusSet && ! focusSet.has( id ) ? .35 : 1 ) * show;
 				p.label.style.transform = 'translate(' + p.sx + 'px,' + p.sy + 'px) translate(-50%,-50%)';
 				p.label.style.opacity = vis.toFixed( 2 );
@@ -284,7 +303,7 @@
 				const on = focusSet && focusSet.has( id ), dim = focusSet && ! on;
 				for ( const m of parts[ id ].mats ) {
 					if ( m.userData.e0 === undefined ) { m.userData.e0 = m.emissive.getHex(); m.userData.ei0 = m.emissiveIntensity; }
-					if ( on ) { m.emissive.setHex( 0x0B8A7A ); m.emissiveIntensity = .35 + .2 * Math.sin( pulse ); } else { m.emissive.setHex( m.userData.e0 ); m.emissiveIntensity = m.userData.ei0; }
+					if ( on ) { m.emissive.setHex( 0x0B8A7A ); m.emissiveIntensity = reducedMotion ? .42 : .35 + .2 * Math.sin( pulse ); } else { m.emissive.setHex( m.userData.e0 ); m.emissiveIntensity = m.userData.ei0; }
 					m.opacity = dim ? .22 : 1; m.depthWrite = ! dim;
 				}
 			}
@@ -302,6 +321,7 @@
 			} );
 		}
 		function pick( id ) {
+			autoSpin = false;
 			if ( id && picked === id ) id = null;     // tap again: let go
 			picked = id;
 			if ( id ) { focusSet = new Set( [ id ] ); focusFrom = null; } else { focusSet = null; focusFrom = null; }
@@ -323,6 +343,21 @@
 				if ( hit ) { if ( t < .5 ) setTarget( 1 ); pick( hit.object.userData.hw ); } else if ( focusSet ) { pick( null ); }
 			} );
 			cvs.addEventListener( 'wheel', () => { userZoomed = true; }, { passive: true } );
+			cvs.addEventListener( 'keydown', e => {
+				if ( ! three ) return;
+				const off = three.tmp.copy( three.camera.position ).sub( three.controls.target );
+				if ( e.key === 'ArrowLeft' || e.key === 'ArrowRight' ) {
+					e.preventDefault(); autoSpin = false;
+					off.applyAxisAngle( three.up, ( e.key === 'ArrowLeft' ? 1 : -1 ) * .15 );
+					three.camera.position.copy( three.controls.target ).add( off );
+				} else if ( e.key === 'ArrowUp' || e.key === 'ArrowDown' ) {
+					e.preventDefault(); autoSpin = false;
+					const sph = new THREE.Spherical().setFromVector3( off );
+					sph.phi = Math.max( .2, Math.min( 1.45, sph.phi + ( e.key === 'ArrowUp' ? -.1 : .1 ) ) );
+					off.setFromSpherical( sph );
+					three.camera.position.copy( three.controls.target ).add( off );
+				}
+			} );
 		}
 		function setTarget( v ) { target = v; btn.textContent = v > .5 ? 'Fold' : 'Unfold'; }
 		btn.addEventListener( 'click', () => setTarget( target > .5 ? 0 : 1 ) );
@@ -334,7 +369,8 @@
 			const dt = Math.min( .05, ( now - last ) / 1000 ); last = now;
 			if ( document.hidden || ! stageW || ! stageH ) { leaders.innerHTML = ''; rafId = requestAnimationFrame( loop ); return; } // Not visible: draw nothing.
 			const prev = t;
-			t += ( target - t ) * Math.min( 1, dt * 3.2 ); if ( Math.abs( target - t ) < .0005 ) t = target;
+			if ( reducedMotion ) { t = target; }
+			else { t += ( target - t ) * Math.min( 1, dt * 3.2 ); if ( Math.abs( target - t ) < .0005 ) t = target; }
 			if ( prev !== t ) slider.value = t;
 			applyExplode();
 			const c = three.controls;
@@ -358,10 +394,29 @@
 		}
 
 		try { init(); buildLabels(); bindPicking(); rafId = requestAnimationFrame( loop ); }
-		catch { stage.classList.add( 'ufq--nogl' ); dock.hidden = true; }
+		catch {
+			stage.classList.add( 'ufq--nogl' ); dock.hidden = true;
+			const fb = document.createElement( 'div' );
+			fb.className = 'ufq-fallback';
+			fb.style.cssText = 'position:relative;z-index:2;padding:72px 16px 24px;max-width:720px;margin:0 auto;display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:center;';
+			const msg = document.createElement( 'p' );
+			msg.style.cssText = 'flex-basis:100%;text-align:center;margin:0 0 6px;font-size:14px;color:#566270;';
+			msg.textContent = '3D view is unavailable in this browser. Pick a QCar 2 part below:';
+			fb.appendChild( msg );
+			Object.keys( HW ).forEach( id => {
+				const b = document.createElement( 'button' );
+				b.type = 'button';
+				b.className = 'ufq-hw' + ( used ? ( used.has( id ) ? ' is-used' : ' is-unused' ) : '' );
+				b.style.cssText = 'position:static;opacity:1;transform:none;pointer-events:auto;';
+				b.textContent = HW[ id ].name;
+				b.addEventListener( 'click', () => { fb.querySelectorAll( '.ufq-hw' ).forEach( x => x.classList.remove( 'is-on' ) ); pick( id ); b.classList.toggle( 'is-on', picked === id ); } );
+				fb.appendChild( b );
+			} );
+			stage.appendChild( fb );
+		}
 
 		return {
-			focus( ids, fromEl ) { picked = null; focusSet = ids && ids.length ? new Set( ids ) : null; focusFrom = fromEl || null; updateLeaderOrigin(); if ( focusSet && t < .5 ) setTarget( 1 ); },
+			focus( ids, fromEl ) { autoSpin = false; picked = null; focusSet = ids && ids.length ? new Set( ids ) : null; focusFrom = fromEl || null; updateLeaderOrigin(); if ( focusSet && t < .5 ) setTarget( 1 ); },
 			clear() { picked = null; focusSet = null; focusFrom = null; leaderOrigin = null; },
 			unfold( v ) { setTarget( v ? 1 : 0 ); },
 			pause() { paused = true; if ( rafId ) { cancelAnimationFrame( rafId ); rafId = 0; } },

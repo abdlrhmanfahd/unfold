@@ -72,9 +72,23 @@
 	document.querySelectorAll( '[data-unfold-p2]' ).forEach( root => {
 		const P = JSON.parse( root.querySelector( 'script[type="application/json"]' ).textContent );
 		const HW = window.UnfoldQCar.HW;
-		const head = root.querySelector( '.ufp-head' ), grid = root.querySelector( '.ufp-parts' );
+		const grid = root.querySelector( '.ufp-parts' );
+		const head = root.querySelector( '.ufp-head' );
+		const detailsBox = document.getElementById( 'uf-details' );
 		const carSheet = root.querySelector( '.ufp-car' ), stage = carSheet.querySelector( '.ufp-stage' ), flow = carSheet.querySelector( '.ufp-flow' ), info = carSheet.querySelector( '.ufp-info' );
 		const simSheet = root.querySelector( '.ufp-sheet' ), simBody = simSheet.querySelector( '.ufp-sheet-body' ), simTitle = simSheet.querySelector( 'h2' );
+		const reducedMotion = !!( window.matchMedia && window.matchMedia( '(prefers-reduced-motion: reduce)' ).matches );
+		const typesetInline = el => {
+			if ( ! el ) return;
+			( function go( tries ) {
+				if ( ! el.textContent || ! el.textContent.includes( '$' ) ) return;
+				if ( window.renderMathInElement ) {
+					window.renderMathInElement( el, { delimiters: [ { left: '$', right: '$', display: false } ], throwOnError: false, trust: false } );
+				} else if ( tries < 40 ) {
+					setTimeout( () => go( tries + 1 ), 150 );
+				}
+			}( 0 ) );
+		};
 		const usedHw = new Set( P.parts.flatMap( p => p.on ) );
 		const playable = p => p.template && window.UnfoldTemplates.has( p.template );
 		// Gate: publicly, Break it needs the owner's approval and a replay that matches the recorded data.
@@ -100,7 +114,7 @@
 		 * per-paper selection, AI chat redirect (Claude/ChatGPT/Perplexity/Grok/Copilot), and Copy prompt.
 		 */
 		function research( btn, box ) {
-			let papers = [], loaded = false, providerId = 'claude', searchSeq = 0, retryTimer = 0;
+			let papers = [], loaded = false, providerId = 'claude', searchSeq = 0, retryTimer = 0, searching = false;
 			const checked = new Set();
 			const venue = w => ( w.primary_location && w.primary_location.source && w.primary_location.source.display_name ) || '';
 			const safeUrl = u => ( typeof u === 'string' && /^https?:\/\//i.test( u.trim() ) ) ? u.trim() : '#';
@@ -130,10 +144,20 @@
 				document.body.removeChild( ta );
 				done( ok );
 			}
+			box.innerHTML = '<form class="ufp-res-q"><input type="search" value="" aria-label="Search topic"><button type="submit">Search</button></form><div class="ufp-res-results"></div>';
+			const form = box.querySelector( 'form' );
+			const searchIn = form.querySelector( 'input' );
+			const searchBtn = form.querySelector( 'button[type="submit"]' );
+			const resultsBox = box.querySelector( '.ufp-res-results' );
+			form.addEventListener( 'submit', e => { e.preventDefault(); search( searchIn.value.trim() ); } );
 			function draw( q, note ) {
+				if ( searchIn.value !== q && document.activeElement !== searchIn ) searchIn.value = q;
+				searchBtn.disabled = searching;
+				searchBtn.textContent = searching ? 'Searching…' : 'Search';
 				const cur = currentProvider();
-				box.innerHTML = `<form class="ufp-res-q"><input type="search" value="${ esc( q ) }" aria-label="Search topic"><button type="submit">Search</button></form>`
-					+ ( note ? `<p class="ufp-res-note">${ esc( note ) }</p>` : '' )
+				const allChecked = papers.length > 0 && checked.size === papers.length;
+				resultsBox.innerHTML = ( note ? `<p class="ufp-res-note" role="status">${ esc( note ) }</p>` : '' )
+					+ ( papers.length > 1 ? `<div style="margin:.6rem 0 0;display:flex;align-items:center;justify-content:space-between;gap:.5rem;font-size:12.5px;color:#566270"><span>${ checked.size } of ${ papers.length } selected</span><button type="button" class="ufp-copy-prompt" data-res-toggle-all>${ allChecked ? 'Clear all' : 'Select all' }</button></div>` : '' )
 					+ ( papers.length ? '<ol class="ufp-res-list">' + papers.map( ( w, i ) => `<li><label class="ufp-res-item"><input type="checkbox" data-paper-idx="${ i }"${ checked.has( i ) ? ' checked' : '' }><div class="ufp-res-body"><a href="${ esc( safeUrl( paperLink( w ) ) ) }" target="_blank" rel="noopener">${ esc( w.display_name || '' ) }</a>`
 						+ `<span>${ [ w.publication_year, venue( w ), ( w.cited_by_count || 0 ) + ' citations' ].filter( Boolean ).map( esc ).join( ' · ' ) }`
 						+ ( w.open_access && w.open_access.oa_url && safeUrl( w.open_access.oa_url ) !== '#' ? ` · <a href="${ esc( safeUrl( w.open_access.oa_url ) ) }" target="_blank" rel="noopener">Free PDF</a>` : '' ) + '</span></div></label></li>' ).join( '' ) + '</ol>' : '' )
@@ -141,16 +165,26 @@
 						+ `<button type="button" class="ufp-claude">Develop with ${ esc( cur.label ) }</button>`
 						+ '<button type="button" class="ufp-copy-prompt">Copy prompt</button>'
 						+ `<small class="ufp-res-hint">${ esc( hintText( cur ) ) }</small></div>` : '' );
-				box.querySelector( 'form' ).addEventListener( 'submit', e => { e.preventDefault(); search( box.querySelector( 'input' ).value.trim() ); } );
-				const go = box.querySelector( '.ufp-claude' );
-				const sel = box.querySelector( '.ufp-ai-pick' );
-				const copyBtn = box.querySelector( '.ufp-copy-prompt' );
-				const hintEl = box.querySelector( '.ufp-res-hint' );
-				box.querySelectorAll( '[data-paper-idx]' ).forEach( cb => cb.addEventListener( 'change', () => {
+				const toggleAllBtn = resultsBox.querySelector( '[data-res-toggle-all]' );
+				if ( toggleAllBtn ) {
+					toggleAllBtn.addEventListener( 'click', () => {
+						if ( checked.size === papers.length ) checked.clear();
+						else { for ( let i = 0; i < papers.length; i++ ) checked.add( i ); }
+						draw( searchIn.value.trim() || q, note );
+					} );
+				}
+				const go = resultsBox.querySelector( '.ufp-claude' );
+				const sel = resultsBox.querySelector( '.ufp-ai-pick' );
+				const copyBtn = resultsBox.querySelector( '.ufp-copy-prompt:not([data-res-toggle-all])' );
+				const hintEl = resultsBox.querySelector( '.ufp-res-hint' );
+				const countSpan = toggleAllBtn ? toggleAllBtn.previousElementSibling : null;
+				resultsBox.querySelectorAll( '[data-paper-idx]' ).forEach( cb => cb.addEventListener( 'change', () => {
 					const idx = parseInt( cb.dataset.paperIdx, 10 );
 					if ( cb.checked ) checked.add( idx );
 					else checked.delete( idx );
 					if ( hintEl ) hintEl.textContent = hintText( currentProvider() );
+					if ( countSpan ) countSpan.textContent = checked.size + ' of ' + papers.length + ' selected';
+					if ( toggleAllBtn ) toggleAllBtn.textContent = checked.size === papers.length ? 'Clear all' : 'Select all';
 				} ) );
 				if ( sel ) {
 					sel.addEventListener( 'change', () => {
@@ -176,10 +210,12 @@
 				if ( ! q ) return;
 				clearTimeout( retryTimer );
 				const seq = ++searchSeq;
+				searching = true;
 				draw( q, 'Searching…' );
 				fetchPapers( q, window.fetch )
 					.then( res => {
 						if ( seq !== searchSeq ) return;
+						searching = false;
 						papers = res.papers || [];
 						checked.clear();
 						for ( let i = 0; i < papers.length; i++ ) checked.add( i );
@@ -194,6 +230,7 @@
 							retryTimer = setTimeout( () => { if ( seq === searchSeq ) search( q, true ); }, 2000 );
 							return;
 						}
+						searching = false;
 						draw( q, e.status === 429 ? 'The research database is busy (too many searches from this network today). Try again later.'
 							: e.status ? 'The research database answered with an error (' + e.status + '). Try again in a minute.'
 							: 'Could not reach the research database. Check the internet connection, then press Search.' );
@@ -205,7 +242,7 @@
 			btn.addEventListener( 'click', () => {
 				const open = box.hidden;
 				box.hidden = ! open; btn.setAttribute( 'aria-expanded', open ? 'true' : 'false' );
-				if ( open && ! loaded ) { loaded = true; search( P.research.query ); }
+				if ( open && ! loaded ) { loaded = true; searchIn.value = P.research.query; search( P.research.query ); }
 			} );
 		}
 
@@ -224,13 +261,8 @@
 			+ ( P.research ? '<section class="ufp-research" hidden aria-label="Related research"></section>' : '' );
 		head.querySelector( '[data-car]' ).addEventListener( 'click', () => openCar( null ) );
 		if ( P.research ) research( head.querySelector( '[data-research]' ), head.querySelector( '.ufp-research' ) );
-		const desc = head.querySelector( '.ufp-desc' );
-		// inline symbols ($\hat{b}$); the math library may still be loading, so wait for it a little
-		( function typeset( tries ) {
-			if ( ! desc || ! desc.textContent.includes( '$' ) ) return;
-			if ( window.renderMathInElement ) window.renderMathInElement( desc, { delimiters: [ { left: '$', right: '$', display: false } ], throwOnError: false, trust: false } );
-			else if ( tries < 40 ) setTimeout( () => typeset( tries + 1 ), 150 );
-		}( 0 ) );
+		typesetInline( head.querySelector( '.ufp-q' ) );
+		typesetInline( head.querySelector( '.ufp-desc' ) );
 
 		grid.innerHTML = P.parts.map( p => `
 			<article class="ufp-card${ canPlay( p ) ? ' is-play' : '' }">
@@ -244,20 +276,51 @@
 					${ figLabel( p ) ? `<button type="button" class="ufp-figbtn" data-fig="${ esc( p.id ) }" aria-label="${ esc( figLabel( p ) ) }" title="${ esc( figLabel( p ) ) }"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m4 17 5-5 4 4 3-3 4 4"/></svg>${ ( p.media || [] ).length > 1 ? `<span>${ p.media.length }</span>` : '' }</button>` : '' }
 				</div>
 			</article>` ).join( '' );
+		typesetInline( grid );
 		grid.querySelectorAll( '[data-sim]' ).forEach( b => b.addEventListener( 'click', () => openSim( part( b.dataset.sim ) ) ) );
 		grid.querySelectorAll( '[data-on]' ).forEach( b => b.addEventListener( 'click', () => openCar( b.dataset.on ) ) );
 		grid.querySelectorAll( '[data-fig]' ).forEach( b => b.addEventListener( 'click', () => openFigures( part( b.dataset.fig ) ) ) );
 
 		/* ---------- figures and videos, full size ---------- */
+		const lbTitleId = 'ufp-lb-title-' + Math.random().toString( 36 ).slice( 2, 8 );
 		const box = document.createElement( 'div' );
-		box.className = 'ufp-lightbox'; box.hidden = true; box.setAttribute( 'role', 'dialog' ); box.setAttribute( 'aria-modal', 'true' );
-		box.innerHTML = '<div class="ufp-lb-in"><div class="ufp-lb-head"><h2></h2><button type="button" class="ufp-close">Close</button></div><div class="ufp-lb-body"></div><div class="ufp-lb-nav"><button type="button" class="ufp-oncar" data-step="-1">← Previous</button><span></span><button type="button" class="ufp-oncar" data-step="1">Next →</button></div></div>';
+		box.className = 'ufp-lightbox'; box.hidden = true; box.setAttribute( 'role', 'dialog' ); box.setAttribute( 'aria-modal', 'true' ); box.setAttribute( 'aria-labelledby', lbTitleId );
+		box.innerHTML = `<div class="ufp-lb-in"><div class="ufp-lb-head"><h2 id="${ lbTitleId }"></h2><button type="button" class="ufp-close">Close</button></div><div class="ufp-lb-body"></div><div class="ufp-lb-nav"><button type="button" class="ufp-oncar" data-step="-1">← Previous</button><span></span><button type="button" class="ufp-oncar" data-step="1">Next →</button></div></div>`;
 		root.appendChild( box );
 		let figs = [], figAt = 0, figFocus = null;
+		const subHeading = root.querySelector( '#ufp-parts-h' );
+		function syncInert() {
+			const anyOpen = ! box.hidden || ! simSheet.hidden || ! carSheet.hidden;
+			[ head, subHeading, grid, detailsBox ].forEach( el => { if ( el ) el.inert = anyOpen; } );
+			carSheet.inert = ! carSheet.hidden && ( ! box.hidden || ! simSheet.hidden );
+			simSheet.inert = ! simSheet.hidden && ! box.hidden;
+		}
+		function activeModal() {
+			if ( ! box.hidden ) return box;
+			if ( ! simSheet.hidden ) return simSheet;
+			if ( ! carSheet.hidden ) return carSheet;
+			return null;
+		}
+		function trapFocus( modal, e ) {
+			const nodes = Array.from( modal.querySelectorAll( 'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])' ) )
+				.filter( el => ! el.disabled && ! el.hidden && el.tabIndex !== -1 && ( el.offsetParent !== null || el === document.activeElement ) );
+			if ( ! nodes.length ) return;
+			const first = nodes[ 0 ], last = nodes[ nodes.length - 1 ];
+			if ( e.shiftKey && ( document.activeElement === first || ! modal.contains( document.activeElement ) ) ) {
+				e.preventDefault(); last.focus();
+			} else if ( ! e.shiftKey && ( document.activeElement === last || ! modal.contains( document.activeElement ) ) ) {
+				e.preventDefault(); first.focus();
+			}
+		}
+		function guardBackdrop( el, closeFn ) {
+			let downOnSelf = false;
+			el.addEventListener( 'pointerdown', e => { downOnSelf = e.target === el; } );
+			el.addEventListener( 'click', e => { if ( downOnSelf && e.target === el ) closeFn(); downOnSelf = false; } );
+		}
 		function showFig() {
 			const m = figs[ figAt ];
 			box.querySelector( '.ufp-lb-body' ).innerHTML = ( m.type === 'video'
-				? `<video controls autoplay playsinline src="${ esc( m.full ) }"></video>`
+				? `<video controls${ reducedMotion ? '' : ' autoplay' } playsinline src="${ esc( m.full ) }"></video>`
 				: `<img src="${ esc( m.full ) }" alt="${ esc( m.caption ) }">` ) + ( m.caption ? `<p>${ esc( m.caption ) }</p>` : '' );
 			const nav = box.querySelector( '.ufp-lb-nav' ); nav.hidden = figs.length < 2;
 			nav.querySelector( 'span' ).textContent = ( figAt + 1 ) + ' / ' + figs.length;
@@ -266,11 +329,15 @@
 			if ( ! p || ! ( p.media || [] ).length ) return;
 			figFocus = document.activeElement; figs = p.media; figAt = 0;
 			box.querySelector( 'h2' ).textContent = p.name; box.hidden = false; document.documentElement.classList.add( 'ufp-locked' );
-			showFig(); box.querySelector( '.ufp-close' ).focus();
+			syncInert(); showFig(); box.querySelector( '.ufp-close' ).focus();
 		}
-		function closeFigures() { box.hidden = true; box.querySelector( '.ufp-lb-body' ).innerHTML = ''; document.documentElement.classList.remove( 'ufp-locked' ); figFocus?.focus?.(); }
+		function closeFigures() {
+			box.hidden = true; box.querySelector( '.ufp-lb-body' ).innerHTML = '';
+			if ( simSheet.hidden && carSheet.hidden ) document.documentElement.classList.remove( 'ufp-locked' );
+			syncInert(); figFocus?.focus?.(); figFocus = null;
+		}
 		box.querySelector( '.ufp-close' ).addEventListener( 'click', closeFigures );
-		box.addEventListener( 'click', e => { if ( e.target === box ) closeFigures(); } );
+		guardBackdrop( box, closeFigures );
 		box.querySelectorAll( '[data-step]' ).forEach( b => b.addEventListener( 'click', () => { figAt = ( figAt + +b.dataset.step + figs.length ) % figs.length; showFig(); } ) );
 		const part = id => P.parts.find( x => x.id === id );
 
@@ -285,7 +352,7 @@
 		} );
 		const cssEsc = v => ( typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ) ? CSS.escape( v ) : String( v ).replace( /["\\]/g, '\\$&' );
 		function mark() { flow.querySelectorAll( '.ufp-chip' ).forEach( c => { const on = !! selected && c.dataset.id === selected.id; c.classList.toggle( 'is-on', on ); c.setAttribute( 'aria-pressed', on ? 'true' : 'false' ); } ); }
-		function showInfo( html ) { info.innerHTML = html; info.hidden = ! html; const b = info.querySelector( '[data-sim]' ); if ( b ) b.addEventListener( 'click', () => openSim( part( b.dataset.sim ) ) ); }
+		function showInfo( html ) { info.innerHTML = html; info.hidden = ! html; typesetInline( info ); const b = info.querySelector( '[data-sim]' ); if ( b ) b.addEventListener( 'click', () => openSim( part( b.dataset.sim ) ) ); }
 		function toggle( id ) {
 			if ( selected && selected.id === id ) { selected = null; car.clear(); mark(); showInfo( '' ); return; }
 			const p = part( id );
@@ -306,10 +373,11 @@
 			if ( ! car ) car = window.UnfoldQCar.mount( stage, { used: [ ...usedHw ], onPick } );
 			else if ( car.resume ) car.resume();
 			selected = null; car.clear(); mark(); showInfo( '' );
+			syncInert();
 			if ( id ) requestAnimationFrame( () => toggle( id ) );
 			carSheet.querySelector( '.ufp-close' ).focus();
 		}
-		function closeCar() { carSheet.hidden = true; if ( car && car.pause ) car.pause(); document.documentElement.classList.remove( 'ufp-locked' ); carFocus?.focus?.(); carFocus = null; }
+		function closeCar() { carSheet.hidden = true; if ( car && car.pause ) car.pause(); document.documentElement.classList.remove( 'ufp-locked' ); syncInert(); carFocus?.focus?.(); carFocus = null; }
 		carSheet.querySelector( '.ufp-close' ).addEventListener( 'click', closeCar );
 
 		/* ---------- Break it ---------- */
@@ -320,17 +388,23 @@
 			simTitle.textContent = p.name; simSheet.hidden = false; simBody.innerHTML = '';
 			document.documentElement.classList.add( 'ufp-locked' );
 			stopSim = window.UnfoldTemplates.mount( simBody, p.template, { inputs: p.inputs, streams: p.streams } );
+			syncInert();
 			simSheet.querySelector( '.ufp-close' ).focus();
 			if ( window.UnfoldTrack ) window.UnfoldTrack( 'sim' );
 		}
 		function closeSim() {
 			simSheet.hidden = true; if ( stopSim ) stopSim(); stopSim = null; simBody.innerHTML = '';
 			if ( carSheet.hidden ) document.documentElement.classList.remove( 'ufp-locked' );
-			simFocus?.focus?.(); simFocus = null;
+			syncInert(); simFocus?.focus?.(); simFocus = null;
 		}
 		simSheet.querySelector( '.ufp-close' ).addEventListener( 'click', closeSim );
-		simSheet.addEventListener( 'click', e => { if ( e.target === simSheet ) closeSim(); } );
+		guardBackdrop( simSheet, closeSim );
 		document.addEventListener( 'keydown', e => {
+			if ( e.key === 'Tab' ) {
+				const modal = activeModal();
+				if ( modal ) trapFocus( modal, e );
+				return;
+			}
 			if ( e.key !== 'Escape' ) return;
 			if ( ! box.hidden ) closeFigures(); else if ( ! simSheet.hidden ) closeSim(); else if ( ! carSheet.hidden ) closeCar();
 		} );
@@ -341,12 +415,14 @@
 		const btn = box.querySelector( '.ufp-details-btn' ), body = box.querySelector( '.uf-p2-inner' );
 		const set = open => { box.classList.toggle( 'is-folded', ! open ); btn.setAttribute( 'aria-expanded', open ? 'true' : 'false' ); body.inert = ! open; };
 		btn.addEventListener( 'click', () => set( box.classList.contains( 'is-folded' ) ) );
+		let openOnLoad = false;
 		if ( location.hash && location.hash !== '#uf-details' ) {
 			try {
 				const id = decodeURIComponent( location.hash.slice( 1 ) );
 				const target = id ? document.getElementById( id ) : null;
-				if ( target && body.contains( target ) ) set( true );
+				if ( target && body.contains( target ) ) openOnLoad = true;
 			} catch {}
 		}
+		set( openOnLoad );
 	} );
 } )();

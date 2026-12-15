@@ -155,7 +155,8 @@ class Unfold_Render {
 			self::$stats['confirmed']++;
 		}
 		$text = esc_html( self::num( $value ) ) . ( $unit ? '&nbsp;' . esc_html( $unit ) : '' );
-		return '<span class="uf-val' . ( $unconfirmed ? ' is-unconfirmed' : '' ) . '"' . ( $tip ? ' title="' . esc_attr( implode( ' ', $tip ) ) . '" tabindex="0"' : '' ) . '>'
+		$tip_attr = $tip ? ' title="' . esc_attr( implode( ' ', $tip ) ) . '" data-uf-tip="' . esc_attr( implode( ' ', $tip ) ) . '" role="button" aria-expanded="false" tabindex="0"' : '';
+		return '<span class="uf-val' . ( $unconfirmed ? ' is-unconfirmed' : '' ) . '"' . $tip_attr . '>'
 			. $text
 			. ( $unconfirmed ? '<span class="uf-dot" aria-hidden="true"></span><span class="uf-sr">' . esc_html__( '(unconfirmed)', 'unfold' ) . '</span>' : '' )
 			. '</span>';
@@ -367,16 +368,16 @@ class Unfold_Render {
 		$hero = $car ? '<!--UF_STATUS-->' : self::hero( $data );
 
 		$page = self::finalize(
-			'<div class="unfold uf-project" data-unfold-project>'
+			'<div class="' . ( $car ? 'uf-project' : 'unfold uf-project' ) . '" data-unfold-project>'
 			. $hero
 			. $nav
 			. '<div class="uf-body">' . $body . '</div>'
 			. self::footer( $data )
 			. '</div>'
 		);
-		return $car ? self::car_html( $post_id, $data, $review )
+		return $car ? '<div class="unfold uf-p2-wrap">' . self::car_html( $post_id, $data, $review )
 			. '<section id="uf-details" class="uf-p2-details"><button type="button" class="ufp-details-btn" aria-expanded="true" aria-controls="uf-details-body">' . esc_html__( 'All details', 'unfold' ) . '<span aria-hidden="true"> ▾</span></button>'
-			. '<div id="uf-details-body" class="uf-p2-inner">' . $page . '</div></section>' : $page;
+			. '<div id="uf-details-body" class="uf-p2-inner">' . $page . '</div></section></div>' : $page;
 	}
 
 	/* ---------------------------------------------------------------------
@@ -543,7 +544,7 @@ class Unfold_Render {
 			. '<section class="ufp-parts" aria-labelledby="ufp-parts-h"></section>'
 			. '<div class="ufp-car" hidden role="dialog" aria-modal="true" aria-label="' . esc_attr__( 'The project on the QCar 2', 'unfold' ) . '">'
 			. '<div class="ufp-stage"><div class="ufp-top"><div class="ufp-flow" aria-label="' . esc_attr__( 'Software', 'unfold' ) . '"></div>' . $close . '</div><div class="ufp-info" hidden aria-live="polite"></div></div></div>'
-			. '<div class="ufp-sheet" hidden role="dialog" aria-modal="true" aria-label="' . esc_attr__( 'Break it', 'unfold' ) . '"><div class="ufp-sheet-in"><div class="ufp-sheet-head"><h2></h2>' . $close . '</div><div class="ufp-sheet-body"></div></div></div>'
+			. '<div class="ufp-sheet" hidden role="dialog" aria-modal="true" aria-labelledby="ufp-sheet-title-' . absint( $post_id ) . '"><div class="ufp-sheet-in"><div class="ufp-sheet-head"><h2 id="ufp-sheet-title-' . absint( $post_id ) . '"></h2>' . $close . '</div><div class="ufp-sheet-body"></div></div></div>'
 			. '</div>';
 	}
 
@@ -699,7 +700,7 @@ class Unfold_Render {
 		$text .= '</ol>';
 
 		$body  = '<figure class="uf-diagram-fig">';
-		$body .= '<div class="uf-diagram" data-uf-diagram="' . esc_attr( wp_json_encode( array( 'nodes' => $nodes, 'edges' => $edges ) ) ) . '" role="img" aria-label="' . esc_attr__( 'Block diagram of the system', 'unfold' ) . '"><p class="uf-loading">' . esc_html__( 'Drawing diagram…', 'unfold' ) . '</p></div>';
+		$body .= '<div class="uf-diagram" data-uf-diagram="' . esc_attr( wp_json_encode( array( 'nodes' => $nodes, 'edges' => $edges ) ) ) . '" role="region" aria-label="' . esc_attr__( 'Block diagram of the system', 'unfold' ) . '"><p class="uf-loading">' . esc_html__( 'Drawing diagram…', 'unfold' ) . '</p></div>';
 		$body .= '<figcaption>' . esc_html__( 'Select a block to open that subsystem.', 'unfold' ) . ( $edges ? ' <details class="uf-details"><summary>' . esc_html__( 'Connections as text', 'unfold' ) . '</summary>' . $text . '</details>' : '' ) . '</figcaption>';
 		$body .= '</figure>';
 
@@ -715,7 +716,8 @@ class Unfold_Render {
 			$sname   = (string) ( $s['name'] ?? $id );
 			$has_sim = ! empty( $s['sim']['template'] );
 			$tabs   .= '<button type="button" role="tab" class="uf-tab" id="tab-' . esc_attr( $id ) . '" aria-controls="sub-' . esc_attr( $id ) . '" aria-selected="' . ( 0 === $i ? 'true' : 'false' ) . '" data-uf-tab="' . esc_attr( $id ) . '">'
-				. '<span class="uf-tab-cat uf-cat--' . esc_attr( $cat ) . '"></span>' . esc_html( $sname )
+				. '<span class="uf-tab-cat uf-cat--' . esc_attr( $cat ) . '" aria-hidden="true"></span>' . esc_html( $sname )
+				. '<span class="uf-sr"> (' . esc_html( self::humanize( $cat ) ) . ')</span>'
 				. ( $has_sim ? '<span class="uf-tab-sim">' . esc_html__( 'sim', 'unfold' ) . '</span>' : '' ) . '</button>';
 			$panels .= self::subsystem_panel( $s, $names, 0 === $i );
 		}
@@ -792,7 +794,7 @@ class Unfold_Render {
 			$foot[] = '<span>' . esc_html__( 'Code:', 'unfold' ) . ' ' . implode( ' ', $files ) . '</span>';
 		}
 		if ( $foot ) {
-			$out .= '<footer class="uf-panel-foot">' . implode( '', $foot ) . '</footer>';
+			$out .= '<div class="uf-panel-foot">' . implode( '', $foot ) . '</div>';
 		}
 		return $out . '</article>';
 	}
@@ -880,8 +882,9 @@ class Unfold_Render {
 		$plots = '';
 		foreach ( (array) ( $d['data_files'] ?? array() ) as $f ) {
 			if ( ! empty( $f['file'] ) && isset( $csv[ $f['file'] ] ) ) {
-				$plots .= '<figure class="uf-plot-fig"><div class="uf-plot" data-uf-csv="' . esc_url( $csv[ $f['file'] ] ) . '" data-uf-columns="' . esc_attr( wp_json_encode( $f['columns'] ?? array() ) ) . '"><p class="uf-loading">' . esc_html__( 'Loading data…', 'unfold' ) . '</p></div>'
-					. '<figcaption>' . esc_html( $f['description'] ?? $f['file'] ) . '</figcaption></figure>';
+				$csv_url = $csv[ $f['file'] ];
+				$plots  .= '<figure class="uf-plot-fig"><div class="uf-plot" data-uf-csv="' . esc_url( $csv_url ) . '" data-uf-columns="' . esc_attr( wp_json_encode( $f['columns'] ?? array() ) ) . '"><p class="uf-loading">' . esc_html__( 'Loading data…', 'unfold' ) . '</p></div>'
+					. '<figcaption>' . esc_html( $f['description'] ?? $f['file'] ) . ' <a class="uf-csv-dl" href="' . esc_url( $csv_url ) . '" download>' . esc_html__( 'Download CSV', 'unfold' ) . '</a></figcaption></figure>';
 			}
 		}
 
@@ -1024,14 +1027,14 @@ class Unfold_Render {
 				. '<a class="uf-card-link" href="' . esc_url( get_permalink( $p ) ) . '">'
 				. '<div class="uf-card-media">' . ( $cover ? wp_get_attachment_image( $cover, 'medium_large', false, array( 'alt' => '', 'loading' => 'lazy' ) ) : self::auto_picture( $d ) ) . '</div>'
 				. '<div class="uf-card-body">'
-				. '<h2 class="uf-card-title">' . esc_html( $m['title'] ) . '</h2>'
 				. '<p class="uf-card-meta">'
 				. ( $mode ? '<span>' . self::icon( 'layers' ) . esc_html( $mode ) . '</span>' : '' )
 				. ( $play ? '<span class="uf-card-sim">' . self::icon( 'play' ) . esc_html( sprintf( _n( '%d simulation', '%d simulations', $play, 'unfold' ), $play ) ) . '</span>' : '' )
 				. '<span>' . self::icon( 'split' ) . esc_html( sprintf( _n( '%d subsystem', '%d subsystems', count( $d['subsystems'] ), 'unfold' ), count( $d['subsystems'] ) ) ) . '</span>'
 				. '</p>'
+				. '<h2 class="uf-card-title">' . esc_html( $m['title'] ) . '</h2>'
 				. ( self::has_text( $m['short_description'] ) ? '<p class="uf-card-desc">' . esc_html( wp_trim_words( $m['short_description'], 26 ) ) . '</p>' : '' )
-				. '<p class="uf-card-kv"><span>' . esc_html( $credit ? $credit : ( $stack ? $stack : __( 'Engineering project', 'unfold' ) ) ) . '</span><span class="uf-card-go">' . esc_html__( 'Explore →', 'unfold' ) . '</span></p>'
+				. '<p class="uf-card-kv"><span>' . esc_html( $credit ? $credit : ( $stack ? $stack : __( 'Engineering project', 'unfold' ) ) ) . '</span><span class="uf-card-go">' . esc_html__( 'Explore', 'unfold' ) . ' <span aria-hidden="true">→</span></span></p>'
 				. '</div></a></li>';
 		}
 
@@ -1062,7 +1065,11 @@ class Unfold_Render {
 		}
 
 		$out .= '<ul class="uf-cards">' . $cards . '</ul>';
-		$out .= '<p class="uf-empty" data-uf-none hidden>' . esc_html__( 'No projects match these filters.', 'unfold' ) . '</p>';
+		$out .= '<p class="uf-empty" data-uf-none hidden>' . esc_html__( 'No projects match these filters.', 'unfold' ) . ' <button type="button" class="uf-btn uf-btn--ghost uf-btn--small" data-uf-clear>' . esc_html__( 'Clear filters', 'unfold' ) . '</button></p>';
+		wp_add_inline_script(
+			'unfold-gallery',
+			"document.querySelectorAll('[data-unfold-gallery]').forEach(function(g){var b=g.querySelector('[data-uf-clear]');if(!b)return;b.addEventListener('click',function(){var s=g.querySelector('[data-uf-search]'),k=g.querySelector('[data-uf-filter=\"keyword\"]'),so=g.querySelector('[data-uf-sort]');if(s){s.value='';s.dispatchEvent(new Event('input'));}if(k){k.value='';k.dispatchEvent(new Event('change'));}if(so&&so.value!=='featured'){so.value='featured';so.dispatchEvent(new Event('change'));}if(s)s.focus();});});"
+		);
 		return $out . '</div>';
 	}
 }

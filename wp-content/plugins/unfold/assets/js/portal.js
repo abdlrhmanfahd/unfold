@@ -113,10 +113,14 @@
 			{ id: 'anthropic', label: 'Claude (Paid)', provider: 'anthropic', base_url: '', keyUrl: 'https://console.anthropic.com/settings/keys', keyLabel: 'Get Anthropic API Key ↗', models: [ 'claude-sonnet-4-6', 'claude-opus-4-6', 'claude-haiku-4-5' ] },
 			{ id: 'gemini_paid', label: 'Gemini (Paid)', provider: 'gemini', base_url: '', keyUrl: 'https://aistudio.google.com/apikey', keyLabel: 'Get Gemini API Key ↗', models: [ 'gemini-4-hydrogen', 'gemini-3.1-pro', 'gemini-3.1-pro-preview' ] },
 		];
-		function resolveKeyTarget( provider, rawUrl ) {
+		function resolveKeyTarget( provider, rawUrl, preferredId ) {
+			if ( preferredId ) {
+				var hit = FREE_API_PROFILES.concat( PAID_API_PROFILES ).find( function ( x ) { return x.id === preferredId && x.provider === provider; } );
+				if ( hit ) return hit;
+			}
 			if ( provider === 'gemini' ) return FREE_API_PROFILES[ 0 ];
 			if ( provider === 'anthropic' ) return PAID_API_PROFILES[ 1 ];
-			if ( provider === 'ollama' ) return { id: 'ollama', keyUrl: 'https://ollama.com/download', keyLabel: 'Install Ollama (Free Local) ↗' };
+			if ( provider === 'ollama' ) return { id: 'ollama', provider: 'ollama', keyUrl: 'https://ollama.com/download', keyLabel: 'Install Ollama (Free Local) ↗' };
 			var low = String( rawUrl || '' ).toLowerCase();
 			if ( low.indexOf( 'openrouter.ai' ) !== -1 ) return FREE_API_PROFILES[ 2 ];
 			if ( low.indexOf( 'cerebras.ai' ) !== -1 ) return FREE_API_PROFILES[ 3 ];
@@ -134,65 +138,71 @@
 
 		var prov = u.provider || 'gemini';
 		var initModel = u.model || defs[ prov ] || '';
-		var initTarget = resolveKeyTarget( prov, u.base_url || '' );
+		var initTarget = resolveKeyTarget( prov, u.base_url || '', '' );
+		var selectedProfileId = initTarget.id;
+		var keyInputId = 'uf-ai-key-' + Math.random().toString( 36 ).slice( 2, 8 );
 		host.innerHTML = '<p class="uf-ai-title">AI Model &amp; API Key (Free or Paid)</p>'
 			+ '<div class="uf-ai-modes"' + ( presets.length ? '' : ' hidden' ) + '>' + radios + '</div>'
 			+ '<div class="uf-ai-byok" data-uf-ai-byok' + ( activeVal === 'byok' ? '' : ' hidden' ) + '>'
 			+ '<div class="uf-free-apis" role="group" aria-label="Free API quick-pick">'
 				+ '<span class="uf-free-apis-lbl">Free APIs:</span>'
 				+ FREE_API_PROFILES.map( function ( fp ) {
-					return '<button type="button" class="uf-free-chip' + ( fp.id === initTarget.id ? ' is-active' : '' ) + '" data-uf-free-api="' + esc( fp.id ) + '">' + esc( fp.label ) + '</button>';
+					return '<button type="button" class="uf-free-chip' + ( fp.id === initTarget.id ? ' is-active' : '' ) + '" aria-pressed="' + ( fp.id === initTarget.id ? 'true' : 'false' ) + '" data-uf-free-api="' + esc( fp.id ) + '">' + esc( fp.label ) + '</button>';
 				} ).join( '' )
 			+ '</div>'
-			+ '<div class="uf-free-apis uf-paid-apis" role="group" aria-label="Paid API quick-pick">'
-				+ '<span class="uf-free-apis-lbl">Paid APIs:</span>'
-				+ PAID_API_PROFILES.map( function ( pp ) {
-					return '<button type="button" class="uf-free-chip uf-paid-chip' + ( pp.id === initTarget.id ? ' is-active' : '' ) + '" data-uf-paid-api="' + esc( pp.id ) + '">' + esc( pp.label ) + '</button>';
-				} ).join( '' )
-			+ '</div>'
-			+ '<div class="uf-gemini-guide" data-uf-gemini-guide' + ( prov === 'gemini' ? '' : ' hidden' ) + '>'
-				+ '<div class="uf-gemini-head">'
-					+ '<span class="uf-gemini-badge">Google Gemini · Free API Key</span>'
-					+ '<a class="uf-gemini-cta" data-uf-gemini-cta href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Get Free Gemini API Key ↗</a>'
+			+ '<details class="uf-ai-paid-wrap">'
+				+ '<summary>Or choose a Paid API (OpenAI, Claude, Gemini Paid)</summary>'
+				+ '<div class="uf-free-apis uf-paid-apis" role="group" aria-label="Paid API quick-pick">'
+					+ '<span class="uf-free-apis-lbl">Paid APIs:</span>'
+					+ PAID_API_PROFILES.map( function ( pp ) {
+						return '<button type="button" class="uf-free-chip uf-paid-chip' + ( pp.id === initTarget.id ? ' is-active' : '' ) + '" aria-pressed="' + ( pp.id === initTarget.id ? 'true' : 'false' ) + '" data-uf-paid-api="' + esc( pp.id ) + '">' + esc( pp.label ) + '</button>';
+					} ).join( '' )
 				+ '</div>'
-				+ '<ol class="uf-gemini-steps">'
-					+ '<li><span class="uf-gemini-num">1</span><span>Open Google AI Studio via the button above and sign in with Google.</span></li>'
-					+ '<li><span class="uf-gemini-num">2</span><span>Click <strong>Create API key</strong>, copy your <code>AIza…</code> key, and paste it below.</span></li>'
-					+ '<li><span class="uf-gemini-num">3</span><span>Pick a 3.1+ or Gemini 4 model and save (cover illustrations use Gemini 3.1 Image automatically).</span></li>'
-				+ '</ol>'
-			+ '</div>'
-			+ '<div class="uf-gemini-guide" data-uf-groq-guide' + ( prov === 'openai_compat' ? '' : ' hidden' ) + '>'
-				+ '<div class="uf-gemini-head">'
-					+ '<span class="uf-gemini-badge">Groq · Free &amp; Ultra-Fast API Key</span>'
-					+ '<a class="uf-gemini-cta" data-uf-groq-cta href="https://console.groq.com/keys" target="_blank" rel="noopener noreferrer">Get Free Groq API Key ↗</a>'
-				+ '</div>'
-				+ '<ol class="uf-gemini-steps">'
-					+ '<li><span class="uf-gemini-num">1</span><span>Open Groq Console via the button above and sign in with Google or GitHub (free, no card).</span></li>'
-					+ '<li><span class="uf-gemini-num">2</span><span>Click <strong>Create API Key</strong>, copy your <code>gsk_…</code> key, and paste it below.</span></li>'
-					+ '<li><span class="uf-gemini-num">3</span><span>Pick <code>llama-3.3-70b-versatile</code> (finishes in seconds) and click <strong>Save AI settings</strong>.</span></li>'
-				+ '</ol>'
-			+ '</div>'
-			+ '<div class="uf-field-row">'
-			+ '<label class="uf-field"><span>Provider</span><select data-uf-ai-provider>'
-				+ '<option value="gemini"' + ( prov === 'gemini' ? ' selected' : '' ) + '>Google Gemini (AI Studio Free — Primary)</option>'
-				+ '<option value="openai_compat"' + ( prov === 'openai_compat' ? ' selected' : '' ) + '>OpenAI-Compatible (Groq Free / OpenRouter / Cerebras / Mistral)</option>'
-				+ '<option value="anthropic"' + ( prov === 'anthropic' ? ' selected' : '' ) + '>Anthropic (Claude)</option>'
-				+ '<option value="ollama"' + ( prov === 'ollama' ? ' selected' : '' ) + '>Ollama (Local Server)</option>'
-			+ '</select></label>'
-			+ '<label class="uf-field"><span>Model</span><select data-uf-ai-model-select></select>'
-			+ '<input type="text" data-uf-ai-model-custom placeholder="Enter custom model ID" value="" hidden></label>'
-			+ '</div>'
+			+ '</details>'
 			+ '<div class="uf-field">'
-			+ '<div class="uf-key-head"><label for="uf-ai-key-input"><span>API Key <small>(paste your key to auto-detect &amp; load models)</small></span></label>'
+			+ '<div class="uf-key-head"><label for="' + keyInputId + '"><span>1. API Key <small>(paste your key to auto-detect provider &amp; models)</small></span></label>'
 			+ '<a class="uf-api-key-btn" data-uf-api-key-link href="' + esc( initTarget.keyUrl ) + '" target="_blank" rel="noopener noreferrer">' + esc( initTarget.keyLabel ) + '</a></div>'
-			+ '<input id="uf-ai-key-input" type="password" autocomplete="new-password" data-uf-ai-key placeholder="' + esc( u.has_key ? 'Saved (…' + ( u.key_hint || '****' ) + ') — leave blank to keep' : 'Paste your Gemini (AIza…), Groq (gsk_…), OpenRouter (sk-or-…) or provider key' ) + '" value="">'
+			+ '<input id="' + keyInputId + '" type="password" autocomplete="new-password" data-uf-ai-key placeholder="' + esc( u.has_key ? 'Saved (…' + ( u.key_hint || '****' ) + ') — leave blank to keep' : 'Paste your Gemini (AIza…), Groq (gsk_…), OpenRouter (sk-or-…) or provider key' ) + '" value="">'
 			+ '<span class="uf-ai-status" data-uf-ai-status' + ( u.has_key ? '' : ' hidden' ) + '>Saved on your account (…' + esc( u.key_hint || '****' ) + ')</span></div>'
-			+ '<label class="uf-field" data-uf-ai-url-row' + ( prov === 'openai_compat' || prov === 'ollama' ? '' : ' hidden' ) + '><span>Base URL</span><input type="url" data-uf-ai-url placeholder="https://api.groq.com/openai/v1" value="' + esc( u.base_url || '' ) + '"></label>'
-			+ '<p class="uf-ai-img-note" data-uf-ai-img-note></p>'
-			+ '<div class="uf-actions" style="margin-top:0!important">'
-			+ '<button type="button" class="uf-btn uf-btn--ghost" data-uf-ai-refresh>Refresh models</button>'
+			+ '<details class="uf-gemini-guide" data-uf-gemini-guide' + ( prov === 'gemini' ? '' : ' hidden' ) + '>'
+				+ '<summary>How to get a free Google Gemini API key (3 quick steps)</summary>'
+				+ '<ol class="uf-gemini-steps">'
+					+ '<li><span class="uf-gemini-num">1</span><span>Click <strong>Get Free Gemini API Key ↗</strong> above and sign in with Google.</span></li>'
+					+ '<li><span class="uf-gemini-num">2</span><span>Click <strong>Create API key</strong>, copy your <code>AIza…</code> key, and paste it above.</span></li>'
+					+ '<li><span class="uf-gemini-num">3</span><span>Upload your report below (or adjust models under Advanced settings).</span></li>'
+				+ '</ol>'
+			+ '</details>'
+			+ '<details class="uf-gemini-guide" data-uf-groq-guide' + ( prov === 'openai_compat' && initTarget.id === 'groq' ? '' : ' hidden' ) + '>'
+				+ '<summary>How to get a free Groq API key (3 quick steps)</summary>'
+				+ '<ol class="uf-gemini-steps">'
+					+ '<li><span class="uf-gemini-num">1</span><span>Click <strong>Get Free Groq API Key ↗</strong> above and sign in (free, no card).</span></li>'
+					+ '<li><span class="uf-gemini-num">2</span><span>Click <strong>Create API Key</strong>, copy your <code>gsk_…</code> key, and paste it above.</span></li>'
+					+ '<li><span class="uf-gemini-num">3</span><span>Upload your report below — Groq finishes in seconds.</span></li>'
+				+ '</ol>'
+			+ '</details>'
+			+ '<details class="uf-ai-adv"' + ( prov === 'ollama' ? ' open' : '' ) + '>'
+				+ '<summary>2. Advanced provider &amp; model settings</summary>'
+				+ '<div class="uf-ai-adv-body">'
+					+ '<div class="uf-field-row">'
+					+ '<label class="uf-field"><span>Provider</span><select data-uf-ai-provider>'
+						+ '<option value="gemini"' + ( prov === 'gemini' ? ' selected' : '' ) + '>Google Gemini (Free / Paid)</option>'
+						+ '<option value="openai_compat"' + ( prov === 'openai_compat' ? ' selected' : '' ) + '>OpenAI / OpenAI-Compatible (OpenAI, Groq, OpenRouter, Cerebras, Mistral)</option>'
+						+ '<option value="anthropic"' + ( prov === 'anthropic' ? ' selected' : '' ) + '>Anthropic (Claude)</option>'
+						+ '<option value="ollama"' + ( prov === 'ollama' ? ' selected' : '' ) + '>Ollama (Local Server)</option>'
+					+ '</select></label>'
+					+ '<label class="uf-field"><span>Model</span><select data-uf-ai-model-select></select>'
+					+ '<input type="text" data-uf-ai-model-custom aria-label="Custom model ID" placeholder="Enter custom model ID" value="" hidden></label>'
+					+ '</div>'
+					+ '<label class="uf-field" data-uf-ai-url-row' + ( prov === 'openai_compat' || prov === 'ollama' ? '' : ' hidden' ) + '><span>Base URL</span><input type="url" data-uf-ai-url placeholder="https://api.groq.com/openai/v1" value="' + esc( u.base_url || '' ) + '"></label>'
+					+ '<p class="uf-ai-img-note" data-uf-ai-img-note></p>'
+					+ '<div class="uf-actions">'
+					+ '<button type="button" class="uf-btn uf-btn--ghost" data-uf-ai-refresh>Refresh models</button>'
+					+ '<button type="button" class="uf-btn uf-btn--ghost" data-uf-ai-clear' + ( u.has_key ? '' : ' hidden' ) + '>Clear saved key</button>'
+					+ '</div>'
+				+ '</div>'
+			+ '</details>'
+			+ '<div class="uf-actions">'
 			+ '<button type="button" class="uf-btn" data-uf-ai-save>Save AI settings</button>'
-			+ '<button type="button" class="uf-btn uf-btn--ghost" data-uf-ai-clear' + ( u.has_key ? '' : ' hidden' ) + '>Clear saved key</button>'
 			+ '</div>'
 			+ '<p class="uf-ai-msg" data-uf-ai-msg aria-live="polite"></p>'
 			+ '</div>';
@@ -239,12 +249,14 @@
 			return modelSel.value === '__custom__' ? modelCustom.value.trim() : modelSel.value;
 		}
 
-		function syncProviderUI( nextProv ) {
+		function syncProviderUI( nextProv, preferredId ) {
+			if ( preferredId !== undefined ) selectedProfileId = preferredId;
 			if ( geminiGuide ) geminiGuide.hidden = nextProv !== 'gemini';
 			urlRow.hidden = nextProv !== 'openai_compat' && nextProv !== 'ollama';
 			if ( nextProv === 'openai_compat' && ( ! urlEl.value.trim() || urlEl.value.indexOf( '11434' ) !== -1 ) ) urlEl.value = 'https://api.groq.com/openai/v1';
 			if ( nextProv === 'ollama' && ( ! urlEl.value.trim() || urlEl.value.indexOf( '11434' ) === -1 ) ) urlEl.value = 'http://127.0.0.1:11434';
-			var tgt = resolveKeyTarget( nextProv, urlEl.value );
+			var tgt = resolveKeyTarget( nextProv, urlEl.value, selectedProfileId );
+			selectedProfileId = tgt.id;
 			if ( groqGuide ) groqGuide.hidden = ! ( nextProv === 'openai_compat' && tgt.id === 'groq' );
 			if ( imgNote ) {
 				imgNote.textContent = nextProv === 'gemini'
@@ -259,7 +271,9 @@
 			}
 			( host.querySelectorAll ? host.querySelectorAll( '[data-uf-free-api], [data-uf-paid-api]' ) : [] ).forEach( function ( chip ) {
 				var cid = chip.getAttribute( 'data-uf-free-api' ) || chip.getAttribute( 'data-uf-paid-api' );
-				if ( chip.classList ) chip.classList.toggle( 'is-active', cid === tgt.id );
+				var active = cid === tgt.id;
+				if ( chip.classList ) chip.classList.toggle( 'is-active', active );
+				if ( chip.setAttribute ) chip.setAttribute( 'aria-pressed', active ? 'true' : 'false' );
 			} );
 		}
 
@@ -336,20 +350,24 @@
 			r.addEventListener( 'change', function () {
 				var v = selected();
 				byokBox.hidden = v !== 'byok';
-				doApi( 'PUT', '/me/ai', payload( false ) ).then( applyUserState ).catch( function ( e ) { msgEl.textContent = e.message; } );
+				msgEl.textContent = 'Saving…';
+				doApi( 'PUT', '/me/ai', payload( false ) ).then( function ( next ) {
+					applyUserState( next );
+					msgEl.textContent = 'AI mode updated.';
+				} ).catch( function ( e ) { msgEl.textContent = e.message; } );
 			} );
 		} );
 
 		provEl.addEventListener( 'change', function () {
 			var next = provEl.value;
-			syncProviderUI( next );
+			syncProviderUI( next, '' );
 			populateModels( curated[ next ] || [], defs[ next ] || '' );
 			if ( keyEl.value.trim() || ( aiCfg.user && aiCfg.user.has_key && aiCfg.user.provider === next ) || next === 'ollama' ) loadAvailableModels( defs[ next ] || '', '' );
 		} );
 
 		if ( urlEl ) {
 			urlEl.addEventListener( 'input', function () {
-				syncProviderUI( provEl.value );
+				syncProviderUI( provEl.value, '' );
 			} );
 		}
 
@@ -357,16 +375,12 @@
 			if ( ! prof ) return;
 			provEl.value = prof.provider;
 			urlEl.value = prof.base_url;
-			syncProviderUI( prof.provider );
+			syncProviderUI( prof.provider, prof.id );
 			populateModels( prof.models, prof.models[ 0 ] );
 			if ( keyLinkEl ) {
 				keyLinkEl.href = prof.keyUrl;
 				keyLinkEl.textContent = prof.keyLabel;
 			}
-			( host.querySelectorAll ? host.querySelectorAll( '[data-uf-free-api], [data-uf-paid-api]' ) : [] ).forEach( function ( chip ) {
-				var cid = chip.getAttribute( 'data-uf-free-api' ) || chip.getAttribute( 'data-uf-paid-api' );
-				if ( chip.classList ) chip.classList.toggle( 'is-active', cid === prof.id );
-			} );
 			msgEl.textContent = prof.label + ' selected — click "' + prof.keyLabel + '" to grab a key.';
 		}
 
@@ -419,13 +433,22 @@
 		} );
 
 		clearBtn.addEventListener( 'click', function () {
-			var body = payload( false );
-			body.clear_key = true;
-			msgEl.textContent = 'Clearing…';
-			doApi( 'PUT', '/me/ai', body ).then( function ( next ) {
-				applyUserState( next );
-				msgEl.textContent = 'Saved API key removed.';
-			} ).catch( function ( e ) { msgEl.textContent = e.message; } );
+			var existing = host.querySelector( '.uf-clear-confirm' );
+			if ( existing ) existing.remove();
+			var cbox = h( '<div class="uf-confirm uf-clear-confirm" role="alertdialog" aria-modal="true"><p>Remove your saved API key from this account?</p><p class="uf-actions"><button type="button" class="uf-btn uf-btn--small" data-yes>Remove key</button> <button type="button" class="uf-btn uf-btn--small uf-btn--ghost" data-no>Cancel</button></p></div>' );
+			clearBtn.parentNode.parentNode.appendChild( cbox );
+			cbox.querySelector( '[data-yes]' ).focus();
+			cbox.querySelector( '[data-no]' ).addEventListener( 'click', function () { cbox.remove(); clearBtn.focus(); } );
+			cbox.querySelector( '[data-yes]' ).addEventListener( 'click', function () {
+				cbox.remove();
+				var body = payload( false );
+				body.clear_key = true;
+				msgEl.textContent = 'Clearing…';
+				doApi( 'PUT', '/me/ai', body ).then( function ( next ) {
+					applyUserState( next );
+					msgEl.textContent = 'Saved API key removed.';
+				} ).catch( function ( e ) { msgEl.textContent = e.message; } );
+			} );
 		} );
 
 		return {
@@ -495,7 +518,7 @@
 		};
 	}
 
-	function wireChatImport( chatBox, projectId, getPrompt, onDone ) {
+	function wireChatImport( chatBox, projectId, getPrompt, onDone, shouldConfirm ) {
 		if ( ! chatBox ) return;
 		var copyBtn = chatBox.querySelector( '[data-uf-copy-prompt]' ),
 			dlBtn = chatBox.querySelector( '[data-uf-download-prompt]' ),
@@ -566,7 +589,11 @@
 				pb.addEventListener( 'click', function () {
 					activePick = pb.getAttribute( 'data-uf-ai-pick' ) || 'chatgpt';
 					var url = pb.getAttribute( 'data-uf-url' ) || ( C.chatLinks && C.chatLinks[ activePick ] ) || '';
-					pickBtns.forEach( function ( x ) { x.classList.toggle( 'is-active', x === pb ); } );
+					pickBtns.forEach( function ( x ) {
+						var on = x === pb;
+						x.classList.toggle( 'is-active', on );
+						x.setAttribute( 'aria-pressed', on ? 'true' : 'false' );
+					} );
 					if ( url ) openBtn.setAttribute( 'data-uf-copy-open', url );
 					openBtn.textContent = 'Open in ' + ( AI_NAMES[ activePick ] || 'AI' ) + ' ↗';
 				} );
@@ -639,11 +666,7 @@
 		}
 		if ( importBtn && jsonEl ) {
 			var origLabel = importBtn.textContent;
-			importBtn.addEventListener( 'click', function () {
-				var raw = jsonEl.value.trim();
-				if ( ! raw ) {
-					chatErr.hidden = false; chatErr.textContent = 'Paste the JSON output from your AI chat first.'; jsonEl.focus(); return;
-				}
+			function runImport( raw ) {
 				chatErr.hidden = true; importBtn.disabled = true; importBtn.textContent = 'Importing…';
 				api( 'POST', '/projects/import-json', { json: raw, project: projectId || 0 } ).then( function ( p ) {
 					onDone( p );
@@ -651,25 +674,74 @@
 					importBtn.disabled = false; importBtn.textContent = origLabel;
 					chatErr.hidden = false; chatErr.textContent = e.message;
 				} );
+			}
+			importBtn.addEventListener( 'click', function () {
+				var raw = jsonEl.value.trim();
+				if ( ! raw ) {
+					chatErr.hidden = false; chatErr.textContent = 'Paste the JSON output from your AI chat first.'; jsonEl.focus(); return;
+				}
+				if ( shouldConfirm && shouldConfirm() ) {
+					var prev = chatBox.querySelector( '.uf-import-confirm' );
+					if ( prev ) prev.remove();
+					var box = h( '<div class="uf-confirm uf-import-confirm" role="alertdialog" aria-modal="true"><p>You have unsaved form edits. Importing this JSON will replace your current unsaved values. Continue?</p><p class="uf-actions"><button type="button" class="uf-btn uf-btn--small" data-yes>Replace &amp; import</button> <button type="button" class="uf-btn uf-btn--small uf-btn--ghost" data-no>Keep current edits</button></p></div>' );
+					importBtn.parentNode.parentNode.appendChild( box );
+					box.querySelector( '[data-yes]' ).focus();
+					box.querySelector( '[data-no]' ).addEventListener( 'click', function () { box.remove(); importBtn.focus(); } );
+					box.querySelector( '[data-yes]' ).addEventListener( 'click', function () { box.remove(); runImport( raw ); } );
+					return;
+				}
+				runImport( raw );
 			} );
 		}
 	}
 
+	document.querySelectorAll( '[data-uf-discard-form]' ).forEach( function ( dform ) {
+		var dbtn = dform.querySelector( '[data-uf-discard-btn]' );
+		if ( ! dbtn ) return;
+		var confirmed = false;
+		dform.addEventListener( 'submit', function ( e ) {
+			if ( confirmed ) return;
+			e.preventDefault();
+			var prev = dform.querySelector( '.uf-discard-confirm' );
+			if ( prev ) prev.remove();
+			dbtn.hidden = true;
+			var box = h( '<div class="uf-discard-confirm" role="alertdialog" aria-modal="true"><span>Discard this draft?</span> <button type="button" class="uf-btn uf-btn--small" data-yes>Discard</button> <button type="button" class="uf-btn uf-btn--small uf-btn--ghost" data-no>Cancel</button></div>' );
+			dform.appendChild( box );
+			box.querySelector( '[data-yes]' ).focus();
+			box.querySelector( '[data-no]' ).addEventListener( 'click', function () { box.remove(); dbtn.hidden = false; dbtn.focus(); } );
+			box.querySelector( '[data-yes]' ).addEventListener( 'click', function () { confirmed = true; dform.submit(); } );
+		} );
+	} );
+
 	var dash = document.getElementById( 'uf-upload' );
 	if ( dash ) {
-		var tabs = dash.querySelectorAll( '[data-uf-upload-tab]' );
+		var tabs = Array.prototype.slice.call( dash.querySelectorAll( '[data-uf-upload-tab]' ) );
 		var panels = dash.querySelectorAll( '[data-uf-upload-panel]' );
-		tabs.forEach( function ( tab ) {
-			tab.addEventListener( 'click', function () {
-				var target = tab.getAttribute( 'data-uf-upload-tab' );
-				tabs.forEach( function ( t ) {
-					var on = t.getAttribute( 'data-uf-upload-tab' ) === target;
-					t.classList.toggle( 'is-active', on );
-					t.setAttribute( 'aria-selected', on ? 'true' : 'false' );
-				} );
-				panels.forEach( function ( p ) {
-					p.hidden = p.getAttribute( 'data-uf-upload-panel' ) !== target;
-				} );
+		function activateTab( tab, moveFocus ) {
+			var target = tab.getAttribute( 'data-uf-upload-tab' );
+			tabs.forEach( function ( t ) {
+				var on = t.getAttribute( 'data-uf-upload-tab' ) === target;
+				t.classList.toggle( 'is-active', on );
+				t.setAttribute( 'aria-selected', on ? 'true' : 'false' );
+				t.setAttribute( 'tabindex', on ? '0' : '-1' );
+			} );
+			panels.forEach( function ( p ) {
+				p.hidden = p.getAttribute( 'data-uf-upload-panel' ) !== target;
+			} );
+			if ( moveFocus ) tab.focus();
+		}
+		tabs.forEach( function ( tab, idx ) {
+			tab.addEventListener( 'click', function () { activateTab( tab, false ); } );
+			tab.addEventListener( 'keydown', function ( e ) {
+				if ( e.key === 'ArrowRight' || e.key === 'ArrowLeft' || e.key === 'Home' || e.key === 'End' ) {
+					e.preventDefault();
+					var next = idx;
+					if ( e.key === 'ArrowRight' ) next = ( idx + 1 ) % tabs.length;
+					else if ( e.key === 'ArrowLeft' ) next = ( idx - 1 + tabs.length ) % tabs.length;
+					else if ( e.key === 'Home' ) next = 0;
+					else if ( e.key === 'End' ) next = tabs.length - 1;
+					activateTab( tabs[ next ], true );
+				}
 			} );
 		} );
 
@@ -677,7 +749,9 @@
 		var dashAi = mountAi( dash.querySelector( '[data-uf-ai]' ) );
 		bindDrop( dash.querySelector( '[data-uf-drop]' ), function ( f ) {
 			if ( dashAi && ! dashAi.hasCredentials() ) {
-				ui.fail( new Error( 'Paste your API key above before uploading.' ) );
+				var errEl = dash.querySelector( '[data-uf-upload-error]' );
+				if ( errEl ) errEl.hidden = true;
+				dashAi.setError( 'Paste your API key above before uploading.' );
 				dashAi.focusKey();
 				return;
 			}
@@ -714,7 +788,8 @@
 	var ws = document.getElementById( 'uf-workspace' );
 	if ( ! ws || ! C.project ) return;
 
-	var P = null, form = null, dirty = false, dirtyWhileSaving = false, manualEmpty = false, saving = null, pollT = null, saveT = null, tickT = null;
+	var P = null, form = null, dirty = false, dirtyWhileSaving = false, manualEmpty = false, forceChatImport = false, saving = null, pollT = null, saveT = null, tickT = null;
+	function prefersReducedMotion() { return typeof window.matchMedia === 'function' && window.matchMedia( '(prefers-reduced-motion: reduce)' ).matches; }
 
 	function load() { return api( 'GET', '/projects/' + C.project ).then( function ( p ) { P = p; render(); } ); }
 	function schedulePoll( ms ) {
@@ -748,9 +823,19 @@
 			if ( s === 'queued' && ! P.worker_online ) {
 				html += '<div class="uf-state-card"><div><h2 class="uf-h3">Uploaded — waiting for the AI reader</h2>'
 					+ '<p>Your files are saved. The AI reader that fills in the form is not running right now, so nothing is happening yet. It will start on its own as soon as the site administrator turns it on; you can leave this page.</p>'
-					+ filesLine + '</div></div>';
+					+ filesLine
+					+ '<p class="uf-actions"><button type="button" class="uf-btn uf-btn--ghost" data-uf-switch-sub>Use My AI Subscription instead (no waiting)</button></p>'
+					+ '</div></div>';
+				if ( forceChatImport ) html += buildProjectChatCard( true, filesLine );
 				schedulePoll( 15000 );
 				ws.innerHTML = html;
+				var subBtnQ = ws.querySelector( '[data-uf-switch-sub]' );
+				if ( subBtnQ ) subBtnQ.addEventListener( 'click', function () { forceChatImport = true; render(); } );
+				if ( forceChatImport ) {
+					wireChatImport( ws.querySelector( '[data-uf-proj-chat]' ), C.project, function () { return ( P && P.chatPrompt ) || C.chatPrompt || ''; }, function ( p ) {
+						P = p; forceChatImport = false; render();
+					} );
+				}
 				return;
 			}
 			var ep = formatExtractProgress( s, P.job );
@@ -761,7 +846,8 @@
 				+ '<p class="uf-extract-meta"><strong>' + ep.pct + '%</strong>' + ( ep.detail ? ' · ' + esc( ep.detail ) : '' ) + '</p></div>'
 				+ '<ul class="uf-extract-stages">' + ep.milestones.map( function ( m ) {
 					var icon = m.status === 'done' ? '✓' : ( m.status === 'active' ? '•' : '○' );
-					return '<li class="is-' + m.status + '"><span>' + icon + '</span> ' + esc( m.label ) + '</li>';
+					var stLbl = m.status === 'done' ? ' (done)' : ( m.status === 'active' ? ' (in progress)' : ' (pending)' );
+					return '<li class="is-' + m.status + '"' + ( m.status === 'active' ? ' aria-current="step"' : '' ) + '><span aria-hidden="true">' + icon + '</span> ' + esc( m.label ) + '<span class="screen-reader-text">' + stLbl + '</span></li>';
 				} ).join( '' ) + '</ul>'
 				+ ( s === 'extracting' && P.job && P.job.claimed_at ? '<p class="uf-muted" data-uf-since="' + ( P.job.claimed_at - ( P.now - Date.now() / 1000 ) ) + '" data-uf-typical="' + ( P.typical_s || 0 ) + '">' + readTiming( P.job.claimed_at - ( P.now - Date.now() / 1000 ), P.typical_s ) + '</p>' : '' )
 				+ '<p class="uf-muted">You can leave this page.</p>'
@@ -776,7 +862,9 @@
 		} else if ( s === 'failed' ) {
 			html += '<div class="uf-state-card uf-state-card--alert"><div><h2 class="uf-h3">The AI could not finish reading this project</h2><p class="uf-muted">' + esc( ( P.job && P.job.error ) || 'Unknown error.' ) + '</p>' + filesLine
 				+ '<div class="uf-ai-box" data-uf-ai></div>'
-				+ '<p class="uf-actions"><button class="uf-btn" data-uf-retry>Try again</button></p></div></div>';
+				+ '<p class="uf-actions"><button type="button" class="uf-btn" data-uf-retry>Try again</button>'
+				+ ' <button type="button" class="uf-btn uf-btn--ghost" data-uf-switch-sub>Use My AI Subscription instead (no API key)</button></p></div></div>';
+			if ( forceChatImport ) html += buildProjectChatCard( true, filesLine );
 		} else if ( s === 'submitted' ) {
 			var revLabel = P.reviewer_name ? ( 'Submitted — waiting for ' + esc( P.reviewer_name ) ) : 'Submitted — waiting for your instructor';
 			html += '<div class="uf-state-card"><div><h2 class="uf-h3">' + revLabel + '</h2><p>You will see the decision here. The project cannot be edited while it is being reviewed.</p><p class="uf-actions"><a class="uf-btn uf-btn--ghost" href="' + esc( previewUrl() ) + '">Preview the page</a></p></div></div>';
@@ -797,13 +885,12 @@
 					+ '<div class="uf-chat-step-title"><span class="uf-gemini-num">1</span><div><strong>Open your AI chat with the project prompt</strong><small>Includes your uploaded PNG figures, CSV column headers, and QCar 2 simulation templates. Attach your PDF report in the chat.</small></div></div>'
 					+ '<div class="uf-ai-bar">'
 						+ '<div class="uf-ai-seg" role="group" aria-label="Choose AI chat">'
-							+ '<button type="button" class="is-active" data-uf-ai-pick="chatgpt" data-uf-url="' + uChat + '">ChatGPT</button>'
-							+ '<button type="button" data-uf-ai-pick="claude" data-uf-url="' + uClaude + '">Claude</button>'
-							+ '<button type="button" data-uf-ai-pick="gemini" data-uf-url="' + uGemini + '">Gemini</button>'
+							+ '<button type="button" class="is-active" aria-pressed="true" data-uf-ai-pick="chatgpt" data-uf-url="' + uChat + '">ChatGPT</button>'
+							+ '<button type="button" aria-pressed="false" data-uf-ai-pick="claude" data-uf-url="' + uClaude + '">Claude</button>'
+							+ '<button type="button" aria-pressed="false" data-uf-ai-pick="gemini" data-uf-url="' + uGemini + '">Gemini</button>'
 						+ '</div>'
 						+ '<button type="button" class="uf-btn" data-uf-copy-open="' + uChat + '">Open in ChatGPT ↗</button>'
-						+ '<button type="button" class="uf-btn uf-btn--ghost" data-uf-copy-prompt>Copy prompt</button>'
-						+ '<span class="uf-link-row"><button type="button" class="uf-link-btn" data-uf-download-prompt>Download .txt</button></span>'
+						+ '<span class="uf-link-row"><button type="button" class="uf-link-btn" data-uf-copy-prompt>Copy prompt</button><span aria-hidden="true">·</span><button type="button" class="uf-link-btn" data-uf-download-prompt>Download .txt</button></span>'
 					+ '</div>'
 					+ '<p class="uf-ai-msg" data-uf-copy-msg aria-live="polite"></p>'
 				+ '</div>'
@@ -853,9 +940,19 @@
 			html += '<div class="uf-editor-intro"><div><h2 class="uf-h3">Check what Unfold found</h2><p class="uf-muted">Everything below was read from your report. Fix anything wrong, fill in what is missing, and mark each number <strong>✓ Confirmed</strong> once you have checked it. Values that do not exist in your project can be marked <em>Doesn’t apply</em>. Never guess a number.</p>' + filesLine + '</div>'
 				+ '<div class="uf-editor-meter" data-uf-meter></div></div>'
 				+ buildProjectChatCard( false, filesLine )
+				+ '<details class="uf-replace" data-uf-replace>'
+					+ '<summary>' + ( P.zip ? 'Replace uploaded ZIP or report files' : 'Upload ZIP / report to attach images & CSVs' ) + '</summary>'
+					+ '<div class="uf-replace-body">'
+						+ '<label class="uf-drop uf-drop--small" data-uf-replace-drop><input type="file" accept=".pdf,.docx,.zip,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/zip" class="screen-reader-text">'
+						+ '<span class="uf-drop-icon" aria-hidden="true">⤒</span><strong>Drop a ZIP or report here to attach or update project files</strong><span>Attaches referenced images &amp; CSVs without overwriting your form edits.</span></label>'
+						+ '<div class="uf-progress" data-uf-replace-progress hidden><div class="uf-progress-bar"><span></span></div><p data-uf-replace-progress-text></p></div>'
+						+ '<div class="uf-alert uf-alert--error" data-uf-replace-error role="alert" hidden></div>'
+					+ '</div>'
+				+ '</details>'
 				+ '<div class="uf-errors" data-uf-errors></div>'
 				+ mediaNotes()
 				+ '<div class="uf-form-host" data-uf-form></div>'
+				+ '<div class="uf-save-alert" data-uf-save-alert></div>'
 				+ '<div class="uf-savebar" role="region" aria-label="Save and submit"><span class="uf-save-status" data-uf-save-status aria-live="polite"></span>'
 				+ revPick
 				+ '<a class="uf-btn uf-btn--ghost" href="' + esc( previewUrl() ) + '" data-uf-preview>Preview</a>'
@@ -864,20 +961,51 @@
 		}
 		ws.innerHTML = html;
 
-		if ( editing ) {
+		var subBtnF = ws.querySelector( '[data-uf-switch-sub]' );
+		if ( subBtnF ) subBtnF.addEventListener( 'click', function () { forceChatImport = true; render(); } );
+
+		if ( editing || forceChatImport ) {
 			var manualBtn = ws.querySelector( '[data-uf-show-manual]' );
 			if ( manualBtn ) {
 				manualBtn.addEventListener( 'click', function () {
 					manualEmpty = true;
+					forceChatImport = false;
 					render();
 				} );
 			}
 			wireChatImport( ws.querySelector( '[data-uf-proj-chat]' ), C.project, function () { return ( P && P.chatPrompt ) || C.chatPrompt || ''; }, function ( p ) {
 				P = p;
 				manualEmpty = false;
+				forceChatImport = false;
+				dirty = false;
 				render();
 				status( 'Imported JSON and attached files (' + ( p.attachments ? p.attachments.length : 0 ) + ' media/data files).' );
-			} );
+			}, function () { return showForm && dirty; } );
+		}
+
+		var replaceBox = ws.querySelector( '[data-uf-replace]' );
+		if ( replaceBox ) {
+			var rDrop = replaceBox.querySelector( '[data-uf-replace-drop]' ),
+				rProg = replaceBox.querySelector( '[data-uf-replace-progress]' ),
+				rBar = rProg ? rProg.querySelector( '.uf-progress-bar span' ) : null,
+				rTxt = replaceBox.querySelector( '[data-uf-replace-progress-text]' ),
+				rErr = replaceBox.querySelector( '[data-uf-replace-error]' );
+			if ( rDrop && rProg ) {
+				var rUi = {
+					start: function ( f ) { rErr.hidden = true; rProg.hidden = false; rDrop.classList.add( 'is-busy' ); rBar.style.width = '0%'; rTxt.textContent = 'Uploading ' + f.name + '…'; },
+					progress: function ( p, t ) { rBar.style.width = Math.round( p * 100 ) + '%'; rTxt.textContent = t; },
+					fail: function ( e ) { rProg.hidden = true; rDrop.classList.remove( 'is-busy' ); rErr.hidden = false; rErr.textContent = e.message; },
+				};
+				bindDrop( rDrop, function ( f ) {
+					save().catch( function () {} ).then( function () {
+						return upload( f, C.project, rUi, null, true );
+					} ).then( function ( p ) {
+						P = p;
+						render();
+						status( 'Files updated from ' + f.name + '.' );
+					} ).catch( rUi.fail );
+				} );
+			}
 		}
 
 		var retryAi = mountAi( ws.querySelector( '[data-uf-ai]' ) );
@@ -916,14 +1044,20 @@
 		var data = P.data || { schema_version: '0.1' };
 		form = window.UnfoldForm.mount( ws.querySelector( '[data-uf-form]' ), {
 			schema: C.schema, data: data, files: P.files || [],
-			onChange: function () { dirty = true; if ( saving ) dirtyWhileSaving = true; status( 'Unsaved changes' ); meter(); clearTimeout( saveT ); saveT = setTimeout( function () { save().catch( function () {} ); }, 2500 ); },
+			onChange: function () { dirty = true; if ( saving ) dirtyWhileSaving = true; status( 'Unsaved changes' ); clearSaveError(); meter(); clearTimeout( saveT ); saveT = setTimeout( function () { save().catch( function () {} ); }, 2500 ); },
 		} );
 		meter();
 		showErrors( P.errors );
-		ws.querySelector( '[data-uf-save]' ).addEventListener( 'click', function () { save().catch( function () {} ); } );
+		ws.querySelector( '[data-uf-save]' ).addEventListener( 'click', function () { save().catch( function ( e ) { showSaveError( e.message ); } ); } );
 		ws.querySelector( '[data-uf-submit]' ).addEventListener( 'click', submit );
 		ws.querySelector( '[data-uf-preview]' ).addEventListener( 'click', function ( e ) {
-			if ( dirty ) { e.preventDefault(); var href = this.href; save().then( function () { location.href = href; } ).catch( function () {} ); }
+			if ( dirty ) {
+				e.preventDefault();
+				var href = this.href;
+				save().then( function () { location.href = href; } ).catch( function ( err ) {
+					showSaveError( err.message, href );
+				} );
+			}
 		} );
 		status( P.valid ? 'All changes saved' : '' );
 	}
@@ -931,25 +1065,65 @@
 	function meter() {
 		var c = form.counts(), pct = c.tracked ? Math.round( 100 * c.confirmed / c.tracked ) : 0;
 		var m = ws.querySelector( '[data-uf-meter]' );
-		if ( m ) m.innerHTML = '<p class="uf-editor-meter-num">' + pct + '%</p><p class="uf-muted">' + c.confirmed + ' of ' + c.tracked + ' values checked' + ( c.missing ? ' · ' + c.missing + ' not in the report' : '' ) + '</p><div class="uf-meter"><span style="width:' + pct + '%"></span></div>';
+		if ( ! m ) return;
+		var sub = c.confirmed + ' of ' + c.tracked + ' reviewed';
+		if ( c.na ) sub += ' (' + c.na + ' N/A)';
+		if ( c.missing ) sub += ' · ' + c.missing + ' missing';
+		m.innerHTML = '<p class="uf-editor-meter-num">' + pct + '%</p><p class="uf-muted">' + esc( sub ) + '</p><div class="uf-meter"><span style="width:' + pct + '%"></span></div>';
 	}
 
 	function status( t ) { var s = ws.querySelector( '[data-uf-save-status]' ); if ( s ) s.textContent = t; }
+
+	function clearSaveError() {
+		var host = ws.querySelector( '[data-uf-save-alert]' );
+		if ( host ) host.innerHTML = '';
+	}
+
+	function showSaveError( message, previewHref ) {
+		var host = ws.querySelector( '[data-uf-save-alert]' );
+		if ( ! host ) return;
+		host.innerHTML = '<div class="uf-alert uf-alert--error" role="alert"><p><strong>Could not save your changes:</strong> ' + esc( message ) + '</p>'
+			+ '<p class="uf-actions"><button type="button" class="uf-btn uf-btn--small" data-uf-retry-save>Retry save</button>'
+			+ ( previewHref ? ' <a class="uf-btn uf-btn--small uf-btn--ghost" href="' + esc( previewHref ) + '">Preview last saved version</a>' : '' )
+			+ '</p></div>';
+		var retrySave = host.querySelector( '[data-uf-retry-save]' );
+		if ( retrySave ) {
+			retrySave.addEventListener( 'click', function () {
+				save().then( function () { if ( previewHref ) location.href = previewHref; } ).catch( function ( e ) { showSaveError( e.message, previewHref ); } );
+			} );
+			retrySave.focus();
+		}
+	}
 
 	function showErrors( errors ) {
 		var box = ws.querySelector( '[data-uf-errors]' );
 		if ( ! box ) return;
 		if ( ! errors || ! errors.length ) { box.innerHTML = ''; return; }
-		box.innerHTML = '<div class="uf-alert uf-alert--warn" role="status"><strong>' + errors.length + ( errors.length === 1 ? ' note to review' : ' notes to review' ) + ( P && P.direct_publish ? ' (you can still publish):</strong><ul>' : ' (you can still submit):</strong><ul>' ) + errors.slice( 0, 30 ).map( function ( e ) {
+		var cap = 30;
+		var extra = errors.length > cap ? '<p class="uf-muted uf-errors-more">Showing first ' + cap + ' of ' + errors.length + ' notes. Save after fixing to see the rest.</p>' : '';
+		box.innerHTML = '<div class="uf-alert uf-alert--warn" role="status"><strong>' + errors.length + ( errors.length === 1 ? ' note to review' : ' notes to review' ) + ( P && P.direct_publish ? ' (you can still publish):</strong><ul>' : ' (you can still submit):</strong><ul>' ) + errors.slice( 0, cap ).map( function ( e ) {
 			var i = e.indexOf( ': ' ), path = i > 0 ? e.slice( 0, i ) : '', msg = i > 0 ? e.slice( i + 2 ) : e;
 			return '<li>' + ( path && path !== '(top level)' ? '<button type="button" class="uf-linkbtn" data-path="' + esc( path ) + '">' + esc( pretty( path ) ) + '</button> — ' : '' ) + esc( msg ) + '</li>';
-		} ).join( '' ) + '</ul></div>';
+		} ).join( '' ) + '</ul>' + extra + '</div>';
 		box.querySelectorAll( '[data-path]' ).forEach( function ( b ) { b.addEventListener( 'click', function () { form.focusPath( b.getAttribute( 'data-path' ) ); } ); } );
 	}
 
-	// "subsystems[2].parameters[0].status" → "Subsystem 3 › parameters 1 › status"
+	var PRETTY_NAMES = {
+		meta: 'Basics', title: 'Project title', credit: 'Names on project', question: 'The question', headline: 'Headline result',
+		short_description: 'Summary', platform: 'Platform', goal: 'Goal', problem_statement: 'The problem', objectives: 'Objectives',
+		success_criteria: 'Success criteria', environment: 'Environment', sensors: 'Sensors', subsystems: 'Subsystems',
+		connections: 'Connections', data_files: 'Data files', results: 'Results', metrics: 'Measured results', media: 'Figures & videos',
+		parameters: 'Parameters', source_ref: 'Where in report', code_files: 'Code files', sim: 'Simulation', student_approved: 'Simulation checked',
+	};
 	function pretty( path ) {
-		return path.replace( /\[(\d+)\]/g, function ( m, n ) { return ' ' + ( +n + 1 ); } ).split( '.' ).map( function ( p ) { return p.replace( /_/g, ' ' ); } ).join( ' › ' );
+		return path.split( '.' ).map( function ( seg ) {
+			var m = seg.match( /^([^\[]+)\[(\d+)\]$/ );
+			if ( m ) {
+				var base = PRETTY_NAMES[ m[ 1 ] ] || m[ 1 ].replace( /_/g, ' ' );
+				return base.replace( /s$/, '' ) + ' ' + ( +m[ 2 ] + 1 );
+			}
+			return PRETTY_NAMES[ seg ] || seg.replace( /_/g, ' ' );
+		} ).join( ' › ' );
 	}
 
 	function save() {
@@ -961,6 +1135,7 @@
 		saving = api( 'PUT', '/projects/' + C.project + '/data', { data: form.getData() } ).then( function ( p ) {
 			P.errors = p.errors; P.valid = p.valid; P.state = p.state;
 			showErrors( p.errors );
+			clearSaveError();
 			if ( dirtyWhileSaving ) {
 				saving = null;
 				return save();
@@ -992,21 +1167,44 @@
 			confirmBox( msg, function () {
 				var revSel = ws.querySelector( '[data-uf-reviewer]' );
 				var payload = revSel ? { reviewer_id: +revSel.value || 0 } : undefined;
-				api( 'POST', '/projects/' + C.project + '/submit', payload ).then( function ( p ) { P = p; render(); window.scrollTo( { top: 0, behavior: 'smooth' } ); } ).catch( function ( e ) { status( e.message ); } );
+				api( 'POST', '/projects/' + C.project + '/submit', payload ).then( function ( p ) { P = p; render(); window.scrollTo( { top: 0, behavior: prefersReducedMotion() ? 'auto' : 'smooth' } ); } ).catch( function ( e ) { showSaveError( e.message ); status( e.message ); } );
 			}, direct ? 'Publish' : 'Submit' );
-		} ).catch( function () {} );
+		} ).catch( function ( e ) { showSaveError( e.message ); } );
 	}
 
-	// In-page confirmation (no browser dialogs).
+	// In-page confirmation (no browser dialogs, with Escape + Tab focus trap).
 	function confirmBox( msg, ok, yesLabel ) {
 		var old = ws.querySelector( '.uf-confirm' );
 		if ( old ) old.remove();
 		var bar = ws.querySelector( '.uf-savebar' );
-		var box = h( '<div class="uf-confirm" role="alertdialog" aria-live="assertive"><p>' + esc( msg ) + '</p><p class="uf-actions"><button class="uf-btn" data-yes>' + esc( yesLabel || 'Submit' ) + '</button> <button class="uf-btn uf-btn--ghost" data-no>Keep editing</button></p></div>' );
+		var submitBtn = ws.querySelector( '[data-uf-submit]' );
+		if ( submitBtn ) submitBtn.disabled = true;
+		var msgId = 'uf-confirm-msg';
+		var box = h( '<div class="uf-confirm" role="alertdialog" aria-modal="true" aria-labelledby="' + msgId + '" aria-live="assertive"><p id="' + msgId + '">' + esc( msg ) + '</p><p class="uf-actions"><button type="button" class="uf-btn" data-yes>' + esc( yesLabel || 'Submit' ) + '</button> <button type="button" class="uf-btn uf-btn--ghost" data-no>Keep editing</button></p></div>' );
 		bar.parentNode.insertBefore( box, bar );
-		box.querySelector( '[data-yes]' ).focus();
-		box.querySelector( '[data-yes]' ).addEventListener( 'click', function () { box.remove(); ok(); } );
-		box.querySelector( '[data-no]' ).addEventListener( 'click', function () { box.remove(); } );
+		var yesBtn = box.querySelector( '[data-yes]' );
+		var noBtn = box.querySelector( '[data-no]' );
+		function cleanup( restoreFocus ) {
+			document.removeEventListener( 'keydown', onKey );
+			if ( box.parentNode ) box.remove();
+			if ( submitBtn ) submitBtn.disabled = false;
+			if ( restoreFocus && submitBtn ) submitBtn.focus();
+		}
+		function onKey( e ) {
+			if ( e.key === 'Escape' ) {
+				e.preventDefault();
+				cleanup( true );
+			} else if ( e.key === 'Tab' ) {
+				e.preventDefault();
+				if ( document.activeElement === yesBtn ) noBtn.focus();
+				else yesBtn.focus();
+			}
+		}
+		document.addEventListener( 'keydown', onKey );
+		if ( box.scrollIntoView ) box.scrollIntoView( { behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'nearest' } );
+		yesBtn.focus();
+		yesBtn.addEventListener( 'click', function () { cleanup( false ); ok(); } );
+		noBtn.addEventListener( 'click', function () { cleanup( true ); } );
 	}
 
 	window.addEventListener( 'beforeunload', function ( e ) { if ( dirty ) { e.preventDefault(); e.returnValue = ''; } } );

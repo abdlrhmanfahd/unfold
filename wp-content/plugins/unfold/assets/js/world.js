@@ -243,8 +243,9 @@
 	const driveTrailLine = new THREE.Line( driveTrailGeo, new THREE.LineBasicMaterial( { color: 0x12B39C } ) );
 	driveTrailLine.frustumCulled = false; driveTrailLine.visible = false;
 	scene.add( driveTrailLine );
-	const drivePadEl = $( '.ufw-drivepad' ), resetBtn = root.querySelector( '[data-drive-reset]' );
+	const drivePadEl = $( '.ufw-drivepad' ), resetBtn = root.querySelector( '[data-drive-reset]' ), stageEl = $( '.ufw-stage' );
 	const heldKeys = new Set(), heldPads = new Set();
+	const prevCarPos = new THREE.Vector3();
 	const CLEAN_BG = new THREE.Color( 0x15171B );
 	const CLEAN_FOG = new THREE.Fog( 0x1A1E24, 10, 40 );
 	const layers = { ceiling: false, scan: true, camera: true };
@@ -281,10 +282,22 @@
 
 	function syncDriveFrame() {
 		if ( ! driveState ) return;
+		prevCarPos.copy( car.position );
 		car.position.set( driveState.x, driveState.z, -driveState.y );
 		car.rotation.set( 0, driveState.yaw, 0 );
+		if ( view === 'free' ) {
+			const dx = car.position.x - prevCarPos.x, dy = car.position.y - prevCarPos.y, dz = car.position.z - prevCarPos.z;
+			camera.position.x += dx; camera.position.y += dy; camera.position.z += dz;
+			controls.target.x += dx; controls.target.y += dy; controls.target.z += dz;
+		}
 		hudSpeed.textContent = Math.abs( driveState.v ).toFixed( 2 ) + ' m/s' + ( driveState.v < -0.05 ? ' R' : '' );
-		hudTurn.textContent = ( ( driveState.omega || 0 ) * 180 / Math.PI ).toFixed( 0 ) + ' °/s turn';
+		if ( driveState.blocked ) {
+			hudTurn.textContent = 'Blocked (wall)';
+			hudTurn.style.color = '#FCA5A5';
+		} else {
+			hudTurn.textContent = ( ( driveState.omega || 0 ) * 180 / Math.PI ).toFixed( 0 ) + ' °/s turn';
+			hudTurn.style.color = '';
+		}
 		pushDriveTrail( driveState.x, driveState.y, driveState.z );
 		if ( scanObj && layers.scan ) {
 			const res = castLidar2D( activeNavGrids(), driveState.x, driveState.y, driveState.z, 180, 10.0 );
@@ -303,6 +316,8 @@
 		driveState = Object.assign( {}, driveSpawn );
 		driveTrailCount = 0; lastDriveTrailPt = null;
 		driveTrailGeo.setDrawRange( 0, 0 );
+		car.position.set( driveState.x, driveState.z, -driveState.y );
+		prevCarPos.copy( car.position );
 		syncDriveFrame();
 		placeCamera( true );
 	}
@@ -312,6 +327,8 @@
 		driveState = Object.assign( {}, driveSpawn );
 		driveTrailCount = 0; lastDriveTrailPt = null;
 		driveTrailGeo.setDrawRange( 0, 0 );
+		car.position.set( driveState.x, driveState.z, -driveState.y );
+		prevCarPos.copy( car.position );
 		syncDriveFrame();
 		placeCamera( true );
 		draw();
@@ -322,14 +339,15 @@
 		const rev = heldKeys.has( 'KeyS' ) || heldKeys.has( 'ArrowDown' ) || heldPads.has( 'rev' );
 		const left = heldKeys.has( 'KeyA' ) || heldKeys.has( 'ArrowLeft' ) || heldPads.has( 'left' );
 		const right = heldKeys.has( 'KeyD' ) || heldKeys.has( 'ArrowRight' ) || heldPads.has( 'right' );
+		const brake = heldKeys.has( 'Space' ) || heldPads.has( 'brake' );
 		if ( drivePadEl ) {
-			const map = { fwd, rev, left, right };
+			const map = { fwd, rev, left, right, brake };
 			drivePadEl.querySelectorAll( '[data-pad]' ).forEach( b => b.classList.toggle( 'is-active', !! map[ b.dataset.pad ] ) );
 		}
 		return {
 			throttle: ( fwd ? 1 : 0 ) - ( rev ? 1 : 0 ),
 			steer: ( left ? 1 : 0 ) - ( right ? 1 : 0 ),
-			brake: heldKeys.has( 'Space' ),
+			brake,
 		};
 	}
 
@@ -346,10 +364,13 @@
 			inset.hidden = true;
 			if ( view === 'free' ) setView( 'chase' );
 			if ( active ) spawnDrive( active, t );
+			if ( ! activeNavGrids().length ) say( 'No floor plan for this recording — wall collision and live LiDAR are off.' );
+			if ( stageEl ) stageEl.focus();
 			last = performance.now();
 			draw();
 		} else {
 			heldKeys.clear(); heldPads.clear();
+			hudTurn.style.color = '';
 			readDriveInput();
 			shownFrame = shownScan = -1;
 			if ( active ) activate( active );
@@ -715,7 +736,7 @@
 		slider.max = ( merged ? totalDur() : duration ).toFixed( 2 ); shownFrame = shownScan = -1;
 		drivesEl.querySelectorAll( 'button' ).forEach( b => b.setAttribute( 'aria-pressed', ( merged ? b.dataset.drive === 'all' : +b.dataset.drive === d.id ) ? 'true' : 'false' ) );
 		inset.hidden = simMode === 'drive' || ! d.frames || ! layers.camera;
-		say( d.placement === 'unaligned' ? 'This recording is not placed in the world yet, so it is shown on its own.' : '' );
+		say( d.placement === 'unaligned' ? 'This recording is not placed in the world yet, so it is shown on its own.' : ( simMode === 'drive' && ! activeNavGrids().length ? 'No floor plan for this recording — wall collision and live LiDAR are off.' : '' ) );
 		if ( simMode === 'drive' ) { spawnDrive( d, 0 ); draw(); return; }
 		update(); placeCamera( true ); draw();
 	}
@@ -793,12 +814,24 @@
 	if ( drivePadEl ) {
 		drivePadEl.querySelectorAll( '[data-pad]' ).forEach( b => {
 			const pad = b.dataset.pad;
-			const press = e => { e.preventDefault(); heldPads.add( pad ); readDriveInput(); };
+			const press = e => {
+				e.preventDefault();
+				if ( e.pointerId !== undefined && b.setPointerCapture ) { try { b.setPointerCapture( e.pointerId ); } catch {} }
+				heldPads.add( pad );
+				readDriveInput();
+			};
 			const release = () => { heldPads.delete( pad ); readDriveInput(); };
 			b.addEventListener( 'pointerdown', press );
 			b.addEventListener( 'pointerup', release );
 			b.addEventListener( 'pointercancel', release );
-			b.addEventListener( 'pointerleave', release );
+			b.addEventListener( 'lostpointercapture', release );
+			b.addEventListener( 'pointerleave', e => { if ( ! b.hasPointerCapture || ! b.hasPointerCapture( e.pointerId ) ) release(); } );
+			b.addEventListener( 'keydown', e => {
+				if ( e.key === 'Enter' || e.key === ' ' ) { e.preventDefault(); e.stopPropagation(); heldPads.add( pad ); readDriveInput(); }
+			} );
+			b.addEventListener( 'keyup', e => {
+				if ( e.key === 'Enter' || e.key === ' ' ) { e.preventDefault(); e.stopPropagation(); release(); }
+			} );
 		} );
 	}
 	root.querySelectorAll( '[data-layer]' ).forEach( b => b.addEventListener( 'click', () => {
@@ -817,21 +850,44 @@
 	new ResizeObserver( size ).observe( holder );
 	// "3D simulation | Sensor replay" switch (worlds with a replay clip)
 	const page = root.closest( '[data-ufw-page]' );
-	if ( page ) page.querySelectorAll( '[data-panel]' ).forEach( b => b.addEventListener( 'click', () => {
-		const want = b.dataset.panel;
-		page.querySelectorAll( '[data-panel]' ).forEach( x => x.setAttribute( 'aria-selected', x === b ? 'true' : 'false' ) );
-		page.querySelectorAll( '[data-panel-body]' ).forEach( x => { x.hidden = x.dataset.panelBody !== want; } );
-		if ( want !== 'sim' ) setPlaying( false ); else size();
-	} ) );
+	if ( page ) {
+		const tabs = Array.from( page.querySelectorAll( '[data-panel]' ) );
+		const activateTab = ( b, focus ) => {
+			const want = b.dataset.panel;
+			tabs.forEach( x => {
+				const on = x === b;
+				x.setAttribute( 'aria-selected', on ? 'true' : 'false' );
+				x.tabIndex = on ? 0 : -1;
+			} );
+			page.querySelectorAll( '[data-panel-body]' ).forEach( x => { x.hidden = x.dataset.panelBody !== want; } );
+			if ( focus ) b.focus();
+			if ( want !== 'sim' ) setPlaying( false ); else size();
+		};
+		tabs.forEach( ( b, idx ) => {
+			b.addEventListener( 'click', () => activateTab( b, false ) );
+			b.addEventListener( 'keydown', e => {
+				if ( ! tabs.length ) return;
+				let next = idx;
+				if ( e.key === 'ArrowRight' ) next = ( idx + 1 ) % tabs.length;
+				else if ( e.key === 'ArrowLeft' ) next = ( idx - 1 + tabs.length ) % tabs.length;
+				else if ( e.key === 'Home' ) next = 0;
+				else if ( e.key === 'End' ) next = tabs.length - 1;
+				else return;
+				e.preventDefault();
+				activateTab( tabs[ next ], true );
+			} );
+		} );
+	}
 	const DRIVE_CODES = new Set( [ 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space' ] );
 	document.addEventListener( 'keydown', e => {
 		if ( document.hidden || ! holder.clientWidth || e.target.closest( 'input, textarea, select' ) ) return;
 		if ( simMode === 'drive' ) {
+			if ( e.target.closest( 'button, a, [role="tab"]' ) ) return;
 			if ( DRIVE_CODES.has( e.code ) ) { e.preventDefault(); heldKeys.add( e.code ); readDriveInput(); return; }
 			if ( e.code === 'KeyR' ) { e.preventDefault(); resetDrive(); return; }
 			return;
 		}
-		if ( e.target.closest( 'button, a' ) ) return;
+		if ( e.target.closest( 'button, a, [role="tab"]' ) ) return;
 		if ( e.code === 'Space' ) { e.preventDefault(); setPlaying( ! playing ); }
 	} );
 	document.addEventListener( 'keyup', e => {

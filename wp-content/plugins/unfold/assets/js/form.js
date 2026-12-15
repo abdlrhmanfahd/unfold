@@ -32,10 +32,10 @@
 		'meta.headline': 'The one result that answers the question, before and after.',
 		'subsystems.plain': 'Under 10 words, e.g. Holds the car at 0.6 m/s.',
 		'subsystems.on': 'Lights up these parts of the car on the project page.',
-		'subsystems.sim.student_approved': 'Ticked by default: visitors will see this simulation. Try it in the preview, and untick it if it is wrong; you are responsible for what is shown.',
+		'subsystems.sim.student_approved': 'Unticked by default: test this simulation in Preview first, then tick to show it to visitors.',
 		'subsystems.sim.data': 'Files and column names from your ZIP. The preview shows how well the simulation matches them.',
 		'goal.success_criteria': 'Each target is compared with a measured result of the same name.',
-		'subsystems.id': 'Lowercase letters, digits and _ — e.g. speed_ctrl. Used to connect parts.',
+		'subsystems.id': 'Auto-generated from name (lowercase letters, digits and _). Edit only if needed to link connections.',
 		'subsystems.equations': 'LaTeX, one equation per line, e.g. u(t) = K_p e(t) + K_i \\int e\\,dt',
 		'subsystems.description': 'Plain language, 2–4 sentences. Inline math: $K_p$.',
 		'connections': 'These arrows draw the block diagram.',
@@ -75,9 +75,59 @@
 		return node;
 	}
 
+	function slugifyId( name ) {
+		return String( name || '' ).toLowerCase().replace( /[^a-z0-9]+/g, '_' ).replace( /^_+|_+$/g, '' ).slice( 0, 40 );
+	}
+	function prefersReducedMotion() {
+		return typeof window.matchMedia === 'function' && window.matchMedia( '(prefers-reduced-motion: reduce)' ).matches;
+	}
+
 	function mount( root, opts ) {
 		var schema = opts.schema, data = opts.data, defs = schema.$defs || {};
 		var changed = opts.onChange || function () {};
+		var undoTimer = null, toastEl = null, refUpdaters = [], jumpUpdaters = [];
+
+		function showUndo( message, onUndo ) {
+			clearTimeout( undoTimer );
+			if ( toastEl && toastEl.parentNode ) toastEl.remove();
+			var btn = el( 'button', {
+				type: 'button', class: 'uf-btn uf-btn--small', text: 'Undo',
+				onclick: function () {
+					clearTimeout( undoTimer );
+					if ( toastEl && toastEl.parentNode ) toastEl.remove();
+					toastEl = null;
+					onUndo();
+				},
+			} );
+			var dismiss = el( 'button', {
+				type: 'button', class: 'uf-btn uf-btn--small uf-btn--ghost', text: 'Dismiss',
+				onclick: function () {
+					clearTimeout( undoTimer );
+					if ( toastEl && toastEl.parentNode ) toastEl.remove();
+					toastEl = null;
+				},
+			} );
+			toastEl = el( 'div', { class: 'uff-undo-toast', role: 'status', 'aria-live': 'polite' }, [
+				el( 'span', { text: message } ),
+				el( 'span', { class: 'uff-undo-actions' }, [ btn, dismiss ] ),
+			] );
+			root.appendChild( toastEl );
+			undoTimer = setTimeout( function () {
+				if ( toastEl && toastEl.parentNode ) toastEl.remove();
+				toastEl = null;
+			}, 8000 );
+		}
+
+		function refreshRefs() {
+			refUpdaters.forEach( function ( fn ) { fn(); } );
+		}
+		function refreshJumps() {
+			jumpUpdaters.forEach( function ( fn ) { fn(); } );
+		}
+		function notifyChanged( immediate ) {
+			refreshJumps();
+			changed( immediate );
+		}
 
 		function resolve( s ) {
 			var depth = 0;
@@ -129,24 +179,33 @@
 			if ( ! names.length ) names = [ '' ];
 			function save() {
 				var v = names.map( function ( n ) { return n.trim(); } ).filter( Boolean ).join( ', ' );
-				set( v === '' ? null : v ); changed();
+				set( v === '' ? null : v ); notifyChanged();
 			}
-			function draw( focusLast ) {
+			function draw( focusIdx ) {
 				box.innerHTML = '';
 				names.forEach( function ( n, i ) {
 					var inp = el( 'input', { type: 'text', id: i === 0 ? first : nextId(), placeholder: i === 0 ? 'Full name, or a group name' : 'Full name', 'aria-label': 'Name ' + ( i + 1 ) } );
 					inp.value = n;
 					inp.addEventListener( 'input', function () { names[ i ] = inp.value.replace( /,/g, ' ' ); save(); } );
-					inp.addEventListener( 'keydown', function ( e ) { if ( e.key === 'Enter' ) { e.preventDefault(); names.push( '' ); draw( true ); } } );
+					inp.addEventListener( 'keydown', function ( e ) { if ( e.key === 'Enter' ) { e.preventDefault(); names.push( '' ); draw( names.length - 1 ); } } );
 					var row = el( 'div', { class: 'uff-name' }, [ inp ] );
 					if ( names.length > 1 ) {
 						row.appendChild( el( 'button', { type: 'button', class: 'uff-remove', text: 'Remove', 'aria-label': 'Remove ' + ( n || 'this name' ),
-							onclick: function () { names.splice( i, 1 ); draw(); save(); } } ) );
+							onclick: function () {
+								var removed = names.splice( i, 1 )[ 0 ];
+								draw( Math.min( i, names.length - 1 ) );
+								save();
+								showUndo( 'Removed "' + ( removed || 'name' ) + '".', function () {
+									names.splice( i, 0, removed );
+									draw( i );
+									save();
+								} );
+							} } ) );
 					}
 					box.appendChild( row );
-					if ( focusLast && i === names.length - 1 ) setTimeout( function () { inp.focus(); } );
+					if ( typeof focusIdx === 'number' && i === focusIdx ) setTimeout( function () { inp.focus(); } );
 				} );
-				box.appendChild( el( 'button', { type: 'button', class: 'uff-add', text: '+ Add a person', onclick: function () { names.push( '' ); draw( true ); } } ) );
+				box.appendChild( el( 'button', { type: 'button', class: 'uff-add', text: '+ Add a person', onclick: function () { names.push( '' ); draw( names.length - 1 ); } } ) );
 			}
 			draw();
 			wrap.appendChild( box );
@@ -167,17 +226,28 @@
 			// Cross-references to subsystem ids.
 			var ref = /^(connections\[\d+\]\.(from|to)|data_files\[\d+\]\.subsystem)$/.test( path );
 			if ( ref || ( s.enum && t.indexOf( 'array' ) === -1 ) ) {
-				var opts2 = ref ? subsystemIds() : s.enum.filter( function ( v ) { return v !== null; } );
+				var currentVal = value;
 				input = el( 'select', { id: id } );
-				if ( nullable || ref ) input.appendChild( el( 'option', { value: '', text: '—' } ) );
-				opts2.forEach( function ( v ) {
-					var name = ref ? ( ( data.subsystems || [] ).filter( function ( x ) { return x.id === v; } )[ 0 ] || {} ).name || v : ( ENUM_LABELS[ v ] || humanize( v ) );
-					input.appendChild( el( 'option', { value: v, text: name, selected: v === value } ) );
+				function fillSelect() {
+					var opts2 = ref ? subsystemIds() : s.enum.filter( function ( v ) { return v !== null; } );
+					input.innerHTML = '';
+					if ( nullable || ref ) input.appendChild( el( 'option', { value: '', text: '—' } ) );
+					opts2.forEach( function ( v ) {
+						var name = ref ? ( ( data.subsystems || [] ).filter( function ( x ) { return x.id === v; } )[ 0 ] || {} ).name || v : ( ENUM_LABELS[ v ] || humanize( v ) );
+						input.appendChild( el( 'option', { value: v, text: name, selected: v === currentVal } ) );
+					} );
+					input.value = currentVal === null || currentVal === undefined ? '' : currentVal;
+				}
+				fillSelect();
+				if ( ref ) refUpdaters.push( fillSelect );
+				input.addEventListener( 'change', function () {
+					currentVal = input.value === '' ? ( nullable ? null : '' ) : input.value;
+					set( currentVal );
+					notifyChanged();
 				} );
-				input.addEventListener( 'change', function () { set( input.value === '' ? ( nullable ? null : '' ) : input.value ); changed(); } );
 			} else if ( t.indexOf( 'boolean' ) !== -1 ) {
 				input = el( 'input', { id: id, type: 'checkbox', checked: !! value } );
-				input.addEventListener( 'change', function () { set( input.checked ); changed(); } );
+				input.addEventListener( 'change', function () { set( input.checked ); notifyChanged(); } );
 			} else if ( t.indexOf( 'number' ) !== -1 || t.indexOf( 'integer' ) !== -1 ) {
 				input = el( 'input', { id: id, type: 'number', step: t.indexOf( 'integer' ) !== -1 ? '1' : 'any', value: value === null || value === undefined ? '' : value, inputmode: 'decimal' } );
 				input.addEventListener( 'input', function () {
@@ -187,14 +257,19 @@
 						var parsed = t.indexOf( 'integer' ) !== -1 && t.indexOf( 'number' ) === -1 ? parseInt( v, 10 ) : parseFloat( v );
 						set( Number.isFinite( parsed ) ? parsed : null );
 					}
-					changed();
+					notifyChanged();
 				} );
 			} else {
 				var long = WIDE[ key ];
 				var isFile = /(^|\.)(file|map_file)$/.test( key ) || /code_files\[\d+\]$/.test( path );
 				input = el( long ? 'textarea' : 'input', { id: id, rows: long ? 3 : null, type: long ? null : 'text', list: isFile ? 'uff-files' : null } );
 				input.value = value === null || value === undefined ? '' : value;
-				input.addEventListener( 'input', function () { var v = input.value; set( v.trim() === '' && nullable ? null : v ); changed(); } );
+				input.addEventListener( 'input', function () {
+					var v = input.value;
+					set( v.trim() === '' && nullable ? null : v );
+					if ( /^subsystems\[\d+\]\.(id|name)$/.test( path ) ) refreshRefs();
+					notifyChanged();
+				} );
 			}
 			wrap.appendChild( lab );
 			wrap.appendChild( input );
@@ -211,8 +286,12 @@
 			var num = el( 'input', { id: id, type: 'number', step: integer ? '1' : 'any', value: obj.value === null ? '' : obj.value, inputmode: 'decimal', placeholder: 'not in the report' } );
 			var src = el( 'input', { type: 'text', value: obj.source_ref || '', placeholder: 'e.g. p.4, Sec 3.2', 'aria-label': labelFor( path, key ) + ' — where in the report' } );
 			function paint() {
-				box.className = 'uff-tracked uff-status--' + obj.status + ( obj.value === null && obj.status !== 'missing_confirmed' ? ' is-missing' : '' );
-				pills.forEach( function ( p ) { p.setAttribute( 'aria-pressed', p.dataset.s === obj.status ? 'true' : 'false' ); } );
+				var isMissing = obj.value === null && obj.status !== 'missing_confirmed';
+				box.className = 'uff-tracked uff-status--' + obj.status + ( isMissing ? ' is-missing' : '' );
+				pills.forEach( function ( p ) {
+					var active = p.dataset.s === obj.status && ! ( isMissing && p.dataset.s === 'extracted' );
+					p.setAttribute( 'aria-pressed', active ? 'true' : 'false' );
+				} );
 			}
 			num.addEventListener( 'input', function () {
 				var v = num.value.trim();
@@ -222,16 +301,16 @@
 					obj.value = Number.isFinite( parsed ) ? parsed : null;
 				}
 				if ( obj.status === 'missing_confirmed' && obj.value !== null ) obj.status = 'confirmed';
-				paint(); changed();
+				paint(); notifyChanged();
 			} );
-			src.addEventListener( 'input', function () { obj.source_ref = src.value.trim() || null; changed(); } );
+			src.addEventListener( 'input', function () { obj.source_ref = src.value.trim() || null; notifyChanged(); } );
 			var pills = [ [ 'extracted', 'From the report' ], [ 'confirmed', '✓ Confirmed' ], [ 'missing_confirmed', 'Doesn’t apply' ] ].map( function ( p ) {
 				return el( 'button', {
 					type: 'button', class: 'uff-pill', 'data-s': p[ 0 ], text: p[ 1 ],
 					onclick: function () {
 						obj.status = p[ 0 ];
 						if ( p[ 0 ] === 'missing_confirmed' ) { obj.value = null; num.value = ''; }
-						paint(); changed();
+						paint(); notifyChanged();
 					},
 				} );
 			} );
@@ -256,7 +335,7 @@
 					cb.addEventListener( 'change', function () {
 						var i = arr.indexOf( v );
 						if ( cb.checked && i === -1 ) arr.push( v ); else if ( ! cb.checked && i !== -1 ) arr.splice( i, 1 );
-						changed();
+						notifyChanged();
 					} );
 					g.appendChild( el( 'label', { class: 'uff-check' }, [ cb, ' ' + ( ENUM_LABELS[ v ] || humanize( v ) ) ] ) );
 				} );
@@ -265,15 +344,20 @@
 			}
 			if ( key === 'used_by' ) {
 				var g2 = el( 'div', { class: 'uff-checks', id: id } );
-				( data.subsystems || [] ).forEach( function ( sub ) {
-					var cb = el( 'input', { type: 'checkbox', checked: arr.indexOf( sub.id ) !== -1 } );
-					cb.addEventListener( 'change', function () {
-						var i = arr.indexOf( sub.id );
-						if ( cb.checked && i === -1 ) arr.push( sub.id ); else if ( ! cb.checked && i !== -1 ) arr.splice( i, 1 );
-						changed();
+				function fillUsedBy() {
+					g2.innerHTML = '';
+					( data.subsystems || [] ).forEach( function ( sub ) {
+						var cb = el( 'input', { type: 'checkbox', checked: arr.indexOf( sub.id ) !== -1 } );
+						cb.addEventListener( 'change', function () {
+							var i = arr.indexOf( sub.id );
+							if ( cb.checked && i === -1 ) arr.push( sub.id ); else if ( ! cb.checked && i !== -1 ) arr.splice( i, 1 );
+							notifyChanged();
+						} );
+						g2.appendChild( el( 'label', { class: 'uff-check' }, [ cb, ' ' + ( sub.name || sub.id ) ] ) );
 					} );
-					g2.appendChild( el( 'label', { class: 'uff-check' }, [ cb, ' ' + ( sub.name || sub.id ) ] ) );
-				} );
+				}
+				fillUsedBy();
+				refUpdaters.push( fillUsedBy );
 				box.appendChild( g2 );
 				return box;
 			}
@@ -284,7 +368,7 @@
 				var lines = ta.value.split( '\n' ).map( function ( l ) { return l.trim(); } ).filter( Boolean );
 				arr.length = 0; Array.prototype.push.apply( arr, lines );
 				if ( preview ) renderEq();
-				changed();
+				notifyChanged();
 			} );
 			box.appendChild( ta );
 			box.appendChild( el( 'small', { class: 'uff-hint', text: hintFor( path ) || 'One per line.' } ) );
@@ -316,11 +400,12 @@
 		function objectArray( path, key, s, arr ) {
 			var itemS = resolve( s.items );
 			var box = el( 'div', { class: 'uff-array', 'data-path': path } );
-			function draw() {
+			function draw( focusTargetIdx ) {
 				box.innerHTML = '';
 				var head = el( 'div', { class: 'uff-array-head' }, [ el( 'h4', { class: 'uff-array-title', text: labelFor( path, key ) } ), el( 'span', { class: 'uff-count', text: String( arr.length ) } ) ] );
 				box.appendChild( head );
 				if ( hintFor( path ) ) box.appendChild( el( 'p', { class: 'uff-hint', text: hintFor( path ) } ) );
+				var summaries = [];
 				arr.forEach( function ( item, i ) {
 					if ( ! item || typeof item !== 'object' || Array.isArray( item ) ) {
 						var rawStr = typeof item === 'string' ? item.trim() : '';
@@ -333,21 +418,50 @@
 						arr[ i ] = item;
 					}
 					var ipath = path + '[' + i + ']';
-					var det = el( 'details', { class: 'uff-item', open: arr.length <= 3 || item.__open ? true : null, 'data-path': ipath } );
-					var sum = el( 'summary', {}, [ mathify( el( 'span', { class: 'uff-item-title', text: itemTitle( item, i, key ) } ) ) ] );
-					var rm = el( 'button', {
-						type: 'button', class: 'uff-remove', text: 'Remove', 'aria-label': 'Remove ' + itemTitle( item, i, key ),
-						onclick: function ( e ) { e.preventDefault(); arr.splice( i, 1 ); draw(); changed( true ); },
-					} );
-					sum.appendChild( rm );
+					var titleText = itemTitle( item, i, key );
+					var shouldOpen = ( i === 0 && arr.length === 1 ) || item.__open ? true : null;
+					var det = el( 'details', { class: 'uff-item', open: shouldOpen, 'data-path': ipath } );
+					var sum = el( 'summary', {}, [ mathify( el( 'span', { class: 'uff-item-title', text: titleText } ) ) ] );
+					summaries.push( sum );
 					det.appendChild( sum );
 					det.appendChild( objectFields( ipath, itemS, item ) );
-					box.appendChild( det );
+					var rm = el( 'button', {
+						type: 'button', class: 'uff-remove uff-item-remove', text: 'Remove', 'aria-label': 'Remove ' + titleText,
+						onclick: function () {
+							var removed = arr.splice( i, 1 )[ 0 ];
+							var nextFocus = arr.length ? Math.min( i, arr.length - 1 ) : -1;
+							draw( nextFocus );
+							if ( path === 'subsystems' ) refreshRefs();
+							notifyChanged( true );
+							showUndo( 'Removed "' + titleText + '".', function () {
+								removed.__open = true;
+								arr.splice( i, 0, removed );
+								draw( i );
+								if ( path === 'subsystems' ) refreshRefs();
+								notifyChanged( true );
+							} );
+						},
+					} );
+					var rowWrap = el( 'div', { class: 'uff-item-row' }, [ det, rm ] );
+					box.appendChild( rowWrap );
 				} );
-				box.appendChild( el( 'button', {
+				var addBtn = el( 'button', {
 					type: 'button', class: 'uff-add', text: '+ Add ' + labelFor( path, key ).replace( /\s*\(.*\)$/, '' ).replace( /s$/, '' ).toLowerCase(),
-					onclick: function () { var b = blank( itemS ); b.__open = true; arr.push( b ); draw(); changed( true ); },
-				} ) );
+					onclick: function () {
+						var b = blank( itemS ); b.__open = true;
+						arr.push( b );
+						draw( arr.length - 1 );
+						if ( path === 'subsystems' ) refreshRefs();
+						notifyChanged( true );
+					},
+				} );
+				box.appendChild( addBtn );
+				if ( typeof focusTargetIdx === 'number' ) {
+					setTimeout( function () {
+						if ( focusTargetIdx >= 0 && summaries[ focusTargetIdx ] ) summaries[ focusTargetIdx ].focus();
+						else addBtn.focus();
+					} );
+				}
 			}
 			draw();
 			return box;
@@ -373,26 +487,65 @@
 					if ( types( its ).indexOf( 'object' ) !== -1 ) grid.appendChild( objectArray( p, k, cs, obj[ k ] ) );
 					else grid.appendChild( stringList( p, k, cs, obj[ k ] ) );
 				} else if ( t.indexOf( 'object' ) !== -1 && cs.properties ) {
-					var group = function () {
+					var makeGroup = function () {
 						var g = el( 'fieldset', { class: 'uff-group', 'data-path': p } );
-						g.appendChild( el( 'legend', { text: labelFor( p, k ) } ) );
+						var legKids = [ el( 'span', { text: labelFor( p, k ) } ) ];
+						if ( t.indexOf( 'null' ) !== -1 ) {
+							legKids.push( el( 'button', {
+								type: 'button', class: 'uff-remove', text: 'Remove', 'aria-label': 'Remove ' + labelFor( p, k ),
+								onclick: function () {
+									var prevObj = obj[ k ];
+									obj[ k ] = null;
+									var addBtn = makeAdd();
+									g.replaceWith( addBtn );
+									notifyChanged();
+									showUndo( 'Removed "' + labelFor( p, k ) + '".', function () {
+										obj[ k ] = prevObj;
+										addBtn.replaceWith( makeGroup() );
+										notifyChanged();
+									} );
+									setTimeout( function () { addBtn.focus(); } );
+								},
+							} ) );
+						}
+						g.appendChild( el( 'legend', {}, legKids ) );
 						g.appendChild( objectFields( p, cs, obj[ k ] ) );
 						return g;
+					};
+					var makeAdd = function () {
+						var add = el( 'button', { type: 'button', class: 'uff-add', 'data-path': p, text: '+ Add ' + labelFor( p, k ).toLowerCase() } );
+						add.addEventListener( 'click', function () { obj[ k ] = blank( cs ); add.replaceWith( makeGroup() ); notifyChanged(); } );
+						return add;
 					};
 					if ( t.indexOf( 'null' ) !== -1 && ( ! obj[ k ] || typeof obj[ k ] !== 'object' ) ) {
 						// Optional section (a simulation, a headline): offered, not shown empty.
 						obj[ k ] = null;
-						var add = el( 'button', { type: 'button', class: 'uff-add', 'data-path': p, text: '+ Add ' + labelFor( p, k ).toLowerCase() } );
-						add.addEventListener( 'click', function () { obj[ k ] = blank( cs ); add.replaceWith( group() ); changed(); } );
-						grid.appendChild( add );
+						grid.appendChild( makeAdd() );
 					} else {
 						if ( ! obj[ k ] || typeof obj[ k ] !== 'object' ) obj[ k ] = blank( cs );
-						grid.appendChild( group() );
+						grid.appendChild( makeGroup() );
 					}
 				} else {
 					grid.appendChild( field( p, k, cs, obj[ k ], function ( v ) { obj[ k ] = v; } ) );
 				}
 			} );
+			// Auto-slug subsystems.id from subsystems.name unless the user manually edited id.
+			if ( /^subsystems\[\d+\]$/.test( path ) ) {
+				var nameInput = grid.querySelector( '[data-path="' + path + '.name"] input' );
+				var idInput = grid.querySelector( '[data-path="' + path + '.id"] input' );
+				if ( nameInput && idInput ) {
+					var idManual = !! ( obj.id && obj.id !== slugifyId( obj.name ) );
+					idInput.addEventListener( 'input', function () { idManual = true; } );
+					nameInput.addEventListener( 'input', function () {
+						if ( ! idManual ) {
+							var nextIdVal = slugifyId( nameInput.value );
+							obj.id = nextIdVal;
+							idInput.value = nextIdVal;
+							refreshRefs();
+						}
+					} );
+				}
+			}
 			// Parameters are tracked rows without a nested object: { name, value, unit, source_ref, status }.
 			if ( s.properties && s.properties.value && s.properties.status && s.properties.name ) {
 				grid.innerHTML = '';
@@ -403,24 +556,59 @@
 			return grid;
 		}
 
-		// Sections = top-level keys.
+		function nodeCounts( node ) {
+			var c = { tracked: 0, confirmed: 0, na: 0, missing: 0 };
+			( function walk( n ) {
+				if ( ! n || typeof n !== 'object' ) return;
+				if ( 'value' in n && 'status' in n && 'source_ref' in n ) {
+					c.tracked++;
+					if ( n.status === 'confirmed' ) c.confirmed++;
+					else if ( n.status === 'missing_confirmed' ) { c.confirmed++; c.na++; }
+					else if ( n.value === null ) c.missing++;
+				}
+				Object.keys( n ).forEach( function ( k ) { walk( n[ k ] ); } );
+			} )( node );
+			return c;
+		}
+
+		// Sections = top-level keys with sticky section jump-pills.
 		root.innerHTML = '';
 		var dl = el( 'datalist', { id: 'uff-files' } );
 		( opts.files || [] ).forEach( function ( f ) { dl.appendChild( el( 'option', { value: f } ) ); } );
 		root.appendChild( dl );
+		var nav = el( 'nav', { class: 'uff-nav', 'aria-label': 'Review form sections' } );
+		root.appendChild( nav );
 		Object.keys( schema.properties ).forEach( function ( k ) {
 			if ( HIDDEN[ k ] ) return;
 			var s = resolve( schema.properties[ k ] );
 			if ( data[ k ] === undefined || data[ k ] === null ) data[ k ] = blank( s );
 			var sec = el( 'section', { class: 'uff-section', id: 'uff-sec-' + k, 'data-path': k } );
-			var head = el( 'header', { class: 'uff-section-head' }, [ el( 'h3', { text: labelFor( k, k ) } ) ] );
+			var headTitle = el( 'h3', { text: labelFor( k, k ), tabindex: '-1' } );
+			var head = el( 'header', { class: 'uff-section-head' }, [ headTitle ] );
 			var confirmAll = el( 'button', {
 				type: 'button', class: 'uff-confirm-all', text: 'Confirm all values here',
 				onclick: function () {
+					var snapshots = [];
+					( function walkCollect( n ) {
+						if ( ! n || typeof n !== 'object' ) return;
+						if ( 'value' in n && 'status' in n && 'source_ref' in n ) {
+							if ( n.value !== null && n.status !== 'confirmed' ) {
+								snapshots.push( { obj: n, status: n.status } );
+							}
+						}
+						Object.keys( n ).forEach( function ( key ) { walkCollect( n[ key ] ); } );
+					} )( data[ k ] );
+					if ( ! snapshots.length ) return;
 					sec.querySelectorAll( '.uff-tracked' ).forEach( function ( b ) {
 						var btn = b.querySelector( '.uff-pill[data-s="confirmed"]' );
 						var input = b.querySelector( 'input[type=number]' );
 						if ( btn && input && input.value !== '' ) btn.click();
+					} );
+					showUndo( 'Confirmed ' + snapshots.length + ' value' + ( snapshots.length === 1 ? '' : 's' ) + ' in ' + labelFor( k, k ) + '.', function () {
+						snapshots.forEach( function ( sn ) { sn.obj.status = sn.status; } );
+						var fresh = types( s ).indexOf( 'array' ) !== -1 ? objectArray( k, k, s, data[ k ] ) : objectFields( k, s, data[ k ] );
+						sec.replaceChild( fresh, sec.lastElementChild );
+						notifyChanged( true );
 					} );
 				},
 			} );
@@ -431,9 +619,31 @@
 			else body = objectFields( k, s, data[ k ] );
 			sec.appendChild( body );
 			root.appendChild( sec );
-		} );
 
-		// Redraw reference-dependent parts when subsystems change (names/ids used elsewhere).
+			var badge = el( 'span', { class: 'uff-jump-badge' } );
+			var pill = el( 'button', {
+				type: 'button', class: 'uff-jump', 'data-uff-jump': k,
+				onclick: function () {
+					sec.scrollIntoView( { behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'start' } );
+					headTitle.focus( { preventScroll: true } );
+				},
+			}, [ el( 'span', { text: labelFor( k, k ) } ), badge ] );
+			nav.appendChild( pill );
+			jumpUpdaters.push( function () {
+				var sc = nodeCounts( data[ k ] );
+				if ( ! sc.tracked ) {
+					badge.hidden = true;
+					pill.classList.remove( 'is-complete', 'has-missing' );
+					return;
+				}
+				badge.hidden = false;
+				badge.textContent = sc.confirmed + '/' + sc.tracked;
+				pill.classList.toggle( 'is-complete', sc.confirmed === sc.tracked );
+				pill.classList.toggle( 'has-missing', sc.missing > 0 );
+			} );
+		} );
+		refreshJumps();
+
 		var api = {
 			getData: function () {
 				return JSON.parse( JSON.stringify( data, function ( key, v ) { return key === '__open' ? undefined : v; } ) );
@@ -449,23 +659,14 @@
 				var d = best.closest( 'details' );
 				while ( d ) { d.open = true; d = d.parentElement && d.parentElement.closest( 'details' ); }
 				best.classList.add( 'uff-flash' );
-				best.scrollIntoView( { behavior: 'smooth', block: 'center' } );
+				best.scrollIntoView( { behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'center' } );
 				var f = best.querySelector( 'input,select,textarea' );
-				if ( f ) setTimeout( function () { f.focus( { preventScroll: true } ); }, 350 );
+				if ( f ) setTimeout( function () { f.focus( { preventScroll: true } ); }, prefersReducedMotion() ? 0 : 350 );
 				setTimeout( function () { best.classList.remove( 'uff-flash' ); }, 2200 );
 				return true;
 			},
 			counts: function () {
-				var c = { tracked: 0, confirmed: 0, missing: 0 };
-				( function walk( n ) {
-					if ( ! n || typeof n !== 'object' ) return;
-					if ( 'value' in n && 'status' in n && 'source_ref' in n ) {
-						c.tracked++;
-						if ( n.status !== 'extracted' ) c.confirmed++; else if ( n.value === null ) c.missing++;
-					}
-					Object.keys( n ).forEach( function ( k ) { walk( n[ k ] ); } );
-				} )( data );
-				return c;
+				return nodeCounts( data );
 			},
 		};
 		return api;

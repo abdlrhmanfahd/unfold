@@ -732,3 +732,149 @@ test( 'Workspace AI selector defaults to Gemini, removes Quick Extract, and show
 	assert.equal( ctrl4.payload().provider, 'anthropic' );
 	assert.equal( keyLink4.href, 'https://console.anthropic.com/settings/keys' );
 } );
+
+test( 'mountAi keeps gemini_paid chip active and syncs aria-pressed', async () => {
+	const win = loadBrowserScript( 'wp-content/plugins/unfold/assets/js/portal.js' );
+	const mountAi = win.UnfoldPortalHelpers.mountAi;
+	const makeEl = () => ( {
+		value: '',
+		hidden: false,
+		innerHTML: '',
+		textContent: '',
+		placeholder: '',
+		listeners: {},
+		addEventListener( ev, fn ) { ( this.listeners[ ev ] = this.listeners[ ev ] || [] ).push( fn ); },
+		trigger( ev ) { ( this.listeners[ ev ] || [] ).forEach( fn => fn() ); },
+		focus() {},
+	} );
+	const makeChip = ( attr, id ) => {
+		const attrs = { [ attr ]: id };
+		const classes = new Set();
+		return {
+			listeners: {},
+			classList: {
+				toggle( cls, on ) { if ( on ) classes.add( cls ); else classes.delete( cls ); },
+				contains( cls ) { return classes.has( cls ); },
+			},
+			getAttribute: k => attrs[ k ] ?? null,
+			setAttribute( k, v ) { attrs[ k ] = v; },
+			addEventListener( ev, fn ) { this.listeners[ ev ] = fn; },
+		};
+	};
+	const freeGemini = makeChip( 'data-uf-free-api', 'gemini' );
+	const paidGemini = makeChip( 'data-uf-paid-api', 'gemini_paid' );
+	const provEl = makeEl();
+	provEl.value = 'gemini';
+	const host = {
+		innerHTML: '',
+		querySelector( sel ) {
+			return {
+				'[data-uf-ai-byok]': makeEl(),
+				'[data-uf-gemini-guide]': makeEl(),
+				'[data-uf-groq-guide]': makeEl(),
+				'[data-uf-api-key-link]': makeEl(),
+				'[data-uf-ai-img-note]': makeEl(),
+				'[data-uf-ai-provider]': provEl,
+				'[data-uf-ai-model-select]': makeEl(),
+				'[data-uf-ai-model-custom]': makeEl(),
+				'[data-uf-ai-url-row]': makeEl(),
+				'[data-uf-ai-url]': makeEl(),
+				'[data-uf-ai-key]': makeEl(),
+				'[data-uf-ai-status]': makeEl(),
+				'[data-uf-ai-clear]': makeEl(),
+				'[data-uf-ai-msg]': makeEl(),
+				'[data-uf-ai-refresh]': makeEl(),
+				'[data-uf-ai-save]': makeEl(),
+			}[ sel ] || null;
+		},
+		querySelectorAll( sel ) {
+			if ( sel === '[data-uf-free-api]' ) return [ freeGemini ];
+			if ( sel === '[data-uf-paid-api]' ) return [ paidGemini ];
+			if ( sel === '[data-uf-free-api], [data-uf-paid-api]' ) return [ freeGemini, paidGemini ];
+			return [];
+		},
+	};
+	mountAi( host, {
+		ai: { presets: [], user: { mode: 'byok', provider: 'gemini', model: 'gemini-4-hydrogen' }, defaults: {}, models: {} },
+		api: async () => ( { models: [] } ),
+	} );
+	paidGemini.listeners.click();
+	assert.equal( paidGemini.classList.contains( 'is-active' ), true );
+	assert.equal( paidGemini.getAttribute( 'aria-pressed' ), 'true' );
+	assert.equal( freeGemini.classList.contains( 'is-active' ), false );
+	assert.equal( freeGemini.getAttribute( 'aria-pressed' ), 'false' );
+} );
+
+test( 'Templates mount with unique per-instance IDs and toggle aria-pressed on preset buttons', () => {
+	const code = fs.readFileSync( new URL( '../../wp-content/plugins/unfold/assets/js/templates.js', import.meta.url ), 'utf8' );
+	const sandbox = { window: {}, document: { querySelectorAll: () => [] }, ResizeObserver: class { observe() {} disconnect() {} } };
+	vm.runInNewContext( code, sandbox );
+	const T = sandbox.window.UnfoldTemplates;
+
+	const createHost = () => {
+		const els = {};
+		const presetBtns = [ 'orig', 'wild', 'sleepy', 'windup' ].map( p => {
+			const attrs = { 'aria-pressed': 'false' };
+			const classes = new Set();
+			return {
+				dataset: { p },
+				attrs,
+				listeners: {},
+				classList: {
+					toggle( c, on ) { if ( on ) classes.add( c ); else classes.delete( c ); },
+					remove( c ) { classes.delete( c ); },
+				},
+				setAttribute( k, v ) { attrs[ k ] = v; },
+				getAttribute( k ) { return attrs[ k ]; },
+				addEventListener( ev, fn ) { this.listeners[ ev ] = fn; },
+			};
+		} );
+		const makeSubEl = () => ( {
+			value: '',
+			textContent: '',
+			innerHTML: '',
+			clientWidth: 0,
+			classList: { add() {}, remove() {}, toggle() {} },
+			addEventListener() {},
+			setAttribute() {},
+		} );
+		return {
+			presetBtns,
+			host: {
+				innerHTML: '',
+				querySelector: sel => ( els[ sel ] = els[ sel ] || makeSubEl() ),
+				querySelectorAll: sel => ( sel.endsWith( 'sp button' ) ? presetBtns : [] ),
+			},
+		};
+	};
+
+	const m1 = createHost();
+	const m2 = createHost();
+	const stop1 = T.mount( m1.host, 'speed_loop', { inputs: {}, streams: [] } );
+	const stop2 = T.mount( m2.host, 'speed_loop', { inputs: {}, streams: [] } );
+
+	const id1 = ( m1.host.innerHTML.match( /id="([^"]+skp)"/ ) || [] )[ 1 ];
+	const id2 = ( m2.host.innerHTML.match( /id="([^"]+skp)"/ ) || [] )[ 1 ];
+	assert.ok( id1 && id2, 'Expected prefixed range input IDs' );
+	assert.notEqual( id1, id2, 'Separate mounts must generate unique IDs' );
+
+	assert.equal( m1.presetBtns[ 0 ].getAttribute( 'aria-pressed' ), 'true' );
+	assert.equal( m1.presetBtns[ 1 ].getAttribute( 'aria-pressed' ), 'false' );
+	m1.presetBtns[ 1 ].listeners.click();
+	assert.equal( m1.presetBtns[ 0 ].getAttribute( 'aria-pressed' ), 'false' );
+	assert.equal( m1.presetBtns[ 1 ].getAttribute( 'aria-pressed' ), 'true' );
+	stop1();
+	stop2();
+} );
+
+test( 'Plotly CSV spec uses Unfold colorway, subtle grid, and hover modeBar configuration', () => {
+	const src = fs.readFileSync( new URL( '../../wp-content/plugins/unfold/assets/js/project.js', import.meta.url ), 'utf8' );
+	const win = loadBrowserScript( 'wp-content/plugins/unfold/assets/js/project.js' );
+	const spec = win.UnfoldCsvPlot.buildPlotSpec( 't,v\n0,0.1\n1,0.5\n', [ 't', 'v' ], { t: 's', v: 'm/s' }, 640 );
+	assert.deepEqual( Array.from( spec.layout.colorway ), [ '#087567', '#D9480F', '#5B5BD6', '#B54708', '#0E7490', '#7A2E8E' ] );
+	assert.equal( spec.layout.xaxis.gridcolor, '#E6EBEF' );
+	assert.equal( spec.layout.yaxis.gridcolor, '#E6EBEF' );
+	assert.equal( spec.layout.height, 340 );
+	assert.match( src, /displayModeBar:\s*'hover'/ );
+	assert.match( src, /modeBarButtonsToRemove:/ );
+} );

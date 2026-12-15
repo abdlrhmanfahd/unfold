@@ -109,8 +109,39 @@
 			const scene = new THREE.Scene();
 			const camera = new THREE.PerspectiveCamera( 50, 1, 0.05, 200 );
 			camera.position.set( -5.5, 4.2, 3.2 );
+			const reducedMotion = !!( window.matchMedia && window.matchMedia( '(prefers-reduced-motion: reduce)' ).matches );
 			const controls = new THREE.OrbitControls( camera, renderer.domElement );
-			controls.target.set( 1.5, 0, 0 ); controls.enableDamping = true; controls.maxDistance = 60; controls.update();
+			controls.target.set( 1.5, 0, 0 ); controls.enableDamping = ! reducedMotion; controls.maxDistance = 60; controls.update();
+			const upAxis = new THREE.Vector3( 0, 1, 0 ), tmpOff = new THREE.Vector3(), tmpSph = new THREE.Spherical();
+			holder.addEventListener( 'keydown', e => {
+				if ( e.key === 'ArrowLeft' || e.key === 'ArrowRight' ) {
+					e.preventDefault();
+					tmpOff.copy( camera.position ).sub( controls.target );
+					tmpOff.applyAxisAngle( upAxis, ( e.key === 'ArrowLeft' ? 1 : -1 ) * 0.14 );
+					camera.position.copy( controls.target ).add( tmpOff );
+					controls.update();
+				} else if ( e.key === 'ArrowUp' || e.key === 'ArrowDown' ) {
+					e.preventDefault();
+					tmpOff.copy( camera.position ).sub( controls.target );
+					tmpSph.setFromVector3( tmpOff );
+					tmpSph.phi = Math.max( 0.15, Math.min( Math.PI / 2 - 0.05, tmpSph.phi + ( e.key === 'ArrowUp' ? -0.1 : 0.1 ) ) );
+					tmpOff.setFromSpherical( tmpSph );
+					camera.position.copy( controls.target ).add( tmpOff );
+					controls.update();
+				} else if ( e.key === '+' || e.key === '=' || e.key === '-' || e.key === '_' ) {
+					e.preventDefault();
+					tmpOff.copy( camera.position ).sub( controls.target );
+					const scale = ( e.key === '+' || e.key === '=' ) ? 0.88 : 1.14;
+					tmpOff.multiplyScalar( scale );
+					const d = tmpOff.length();
+					if ( d >= 0.8 && d <= 60 ) { camera.position.copy( controls.target ).add( tmpOff ); controls.update(); }
+				} else if ( e.key === '0' || e.key === 'Home' ) {
+					e.preventDefault();
+					camera.position.set( -5.5, 4.2, 3.2 );
+					controls.target.set( 1.5, 0, 0 );
+					controls.update();
+				}
+			} );
 			const maxN = M.lidar.max_points || 8000;
 			const geom = new THREE.BufferGeometry();
 			geom.setAttribute( 'position', new THREE.BufferAttribute( new Float32Array( maxN * 3 ), 3 ) );
