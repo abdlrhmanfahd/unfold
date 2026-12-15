@@ -322,6 +322,16 @@
 				box.appendChild( head );
 				if ( hintFor( path ) ) box.appendChild( el( 'p', { class: 'uff-hint', text: hintFor( path ) } ) );
 				arr.forEach( function ( item, i ) {
+					if ( ! item || typeof item !== 'object' || Array.isArray( item ) ) {
+						var rawStr = typeof item === 'string' ? item.trim() : '';
+						item = blank( itemS );
+						if ( rawStr && itemS && itemS.properties ) {
+							if ( itemS.properties.name ) item.name = rawStr;
+							else if ( itemS.properties.metric ) item.metric = rawStr;
+							else if ( itemS.properties.file ) item.file = rawStr;
+						}
+						arr[ i ] = item;
+					}
 					var ipath = path + '[' + i + ']';
 					var det = el( 'details', { class: 'uff-item', open: arr.length <= 3 || item.__open ? true : null, 'data-path': ipath } );
 					var sum = el( 'summary', {}, [ mathify( el( 'span', { class: 'uff-item-title', text: itemTitle( item, i, key ) } ) ) ] );
@@ -345,6 +355,7 @@
 
 		function objectFields( path, s, obj ) {
 			s = resolve( s );
+			if ( ! obj || typeof obj !== 'object' || Array.isArray( obj ) ) obj = blank( s );
 			var grid = el( 'div', { class: 'uff-grid' } );
 			Object.keys( s.properties || {} ).forEach( function ( k ) {
 				var cs = resolve( s.properties[ k ] ), t = types( cs ), p = path ? path + '.' + k : k;

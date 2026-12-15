@@ -1778,7 +1778,7 @@ Important rules:
   - environment.map_source: "qlabs_builtin", "custom", "physical_track", "other", or null
   - environment.obstacles: "static", "dynamic", "both", "none", or null
   - sensors items: {"type": "lidar|rgb_camera|depth_camera|imu|wheel_encoder|other", "purpose": null, "rate_hz": {"value": null, "source_ref": null, "status": "extracted"}, "used_by": []}
-  - subsystems items: {"id": "lowercase_id", "name": "1-3 Words", "plain": "Under 9 words.", "on": [], "category": "perception|localization|planning|control|task_allocation|fleet_coordination|communication|other", "description": null, "inputs": [], "outputs": [], "method": null, "equations": [], "parameters": [], "rate_hz": {"value": null, "source_ref": null, "status": "extracted"}, "code_files": [], "sim": null}
+  - subsystems items: {"id": "lowercase_id", "name": "1-3 Words", "plain": "Under 9 words.", "on": [], "category": "perception|localization|planning|control|task_allocation|fleet_coordination|communication|other", "description": null, "inputs": [{"name": "signal", "unit": null, "from": null}], "outputs": [{"name": "signal", "unit": null, "to": null}], "method": null, "equations": [], "parameters": [{"name": "param", "value": 0, "unit": null, "source_ref": null, "status": "extracted"}], "rate_hz": {"value": null, "source_ref": null, "status": "extracted"}, "code_files": [], "sim": null}
   - connections items: {"from": "sub_id", "to": "sub_id", "signal": null}
   - data_files items: {"file": "<exact file from inventory>", "description": null, "subsystem": null, "format": "csv", "sample_rate_hz": {"value": null, "source_ref": null, "status": "extracted"}, "columns": [{"name": "<exact header>", "unit": null}]}
   - results.metrics items: {"metric": "<name>", "value": {"value": 0, "source_ref": null, "status": "extracted"}, "unit": null, "conditions": null}
@@ -1951,6 +1951,40 @@ def merge_with_skeleton(ai_data: dict, skeleton: dict, files: list[dict] | None 
             else:
                 code_files = raw_code
 
+            def _norm_io(items, dir_key: str) -> list[dict]:
+                out_io: list[dict] = []
+                for item in (items if isinstance(items, list) else []):
+                    if isinstance(item, str):
+                        n_str = item.strip()
+                        if n_str:
+                            out_io.append({"name": n_str, "unit": None, dir_key: None})
+                    elif isinstance(item, dict):
+                        n_str = str(item.get("name") or item.get("id") or "").strip()
+                        if n_str:
+                            out_io.append({
+                                "name": n_str,
+                                "unit": item.get("unit") if isinstance(item.get("unit"), str) and item.get("unit").strip() else None,
+                                dir_key: item.get(dir_key) if isinstance(item.get(dir_key), str) and item.get(dir_key).strip() else None,
+                            })
+                return out_io
+
+            norm_params: list[dict] = []
+            for p_item in (raw_s.get("parameters") if isinstance(raw_s.get("parameters"), list) else []):
+                if not isinstance(p_item, dict):
+                    continue
+                p_name = str(p_item.get("name") or "").strip()
+                if not p_name:
+                    continue
+                p_val = p_item.get("value")
+                has_num = p_val is not None and not isinstance(p_val, bool) and isinstance(p_val, (int, float))
+                norm_params.append({
+                    "name": p_name,
+                    "value": p_val if has_num else None,
+                    "unit": p_item.get("unit") if isinstance(p_item.get("unit"), str) and p_item.get("unit").strip() else None,
+                    "source_ref": p_item.get("source_ref") if isinstance(p_item.get("source_ref"), str) and p_item.get("source_ref").strip() else None,
+                    "status": "extracted",
+                })
+
             sub_obj = {
                 "id": sid,
                 "name": name,
@@ -1958,11 +1992,11 @@ def merge_with_skeleton(ai_data: dict, skeleton: dict, files: list[dict] | None 
                 "on": on_hw,
                 "category": cat,
                 "description": raw_s.get("description") or plain,
-                "inputs": raw_s.get("inputs") if isinstance(raw_s.get("inputs"), list) else [],
-                "outputs": raw_s.get("outputs") if isinstance(raw_s.get("outputs"), list) else [],
+                "inputs": _norm_io(raw_s.get("inputs"), "from"),
+                "outputs": _norm_io(raw_s.get("outputs"), "to"),
                 "method": method,
                 "equations": [e for e in (raw_s.get("equations") or []) if isinstance(e, str) and e.strip()],
-                "parameters": raw_s.get("parameters") if isinstance(raw_s.get("parameters"), list) else [],
+                "parameters": norm_params,
                 "rate_hz": _deep_merge_prefer_ai(raw_s.get("rate_hz"), _tracked_null()),
                 "code_files": code_files,
                 "sim": raw_s.get("sim") if isinstance(raw_s.get("sim"), dict) else None,

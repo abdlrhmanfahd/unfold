@@ -681,6 +681,41 @@ class ExtractorWorkerTests(unittest.TestCase):
         self.assertIn("def decide_motion()", ctx)
         self.assertNotIn("def old_helper()", ctx)
 
+    def test_merge_with_skeleton_normalizes_string_inputs_outputs_and_parameters(self):
+        skel = {
+            "schema_version": "0.2",
+            "meta": {"title": "Lab 9", "credit": None, "question": None, "headline": None, "short_description": None, "platform": {"mode": "qlabs_sim", "vehicle_count": uw._tracked_null(), "software_stack": ["python"]}, "keywords": []},
+            "goal": {"problem_statement": None, "objectives": [], "success_criteria": []},
+            "environment": {"scenario": None, "map_source": None, "map_file": None, "obstacles": None, "other_agents": None},
+            "sensors": [],
+            "subsystems": [],
+            "connections": [],
+            "data_files": [],
+            "results": {"metrics": [], "media": [], "limitations": [], "future_work": []},
+        }
+        ai = {
+            "schema_version": "0.2",
+            "subsystems": [{
+                "id": "blur_fault",
+                "name": "Blur fault",
+                "plain": "Adds horizontal blur.",
+                "on": ["compute"],
+                "category": "perception",
+                "inputs": ["rgb_camera", {"name": "kernel_w", "unit": "px", "from": "config", "extra": 1}],
+                "outputs": ["blurred_frame"],
+                "parameters": [{"name": "sigma", "value": 5, "unit": "px", "extra": "drop"}],
+                "code_files": [],
+            }],
+        }
+        merged = uw.merge_with_skeleton(ai, skel)
+        sub = merged["subsystems"][0]
+        self.assertEqual(sub["inputs"], [
+            {"name": "rgb_camera", "unit": None, "from": None},
+            {"name": "kernel_w", "unit": "px", "from": "config"},
+        ])
+        self.assertEqual(sub["outputs"], [{"name": "blurred_frame", "unit": None, "to": None}])
+        self.assertEqual(sub["parameters"], [{"name": "sigma", "value": 5, "unit": "px", "source_ref": None, "status": "extracted"}])
+
 
 if __name__ == "__main__":
     unittest.main()
