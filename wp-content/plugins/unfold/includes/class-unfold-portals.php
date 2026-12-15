@@ -380,7 +380,8 @@ class Unfold_Portals {
 		}
 		$out .= '<div class="uf-table-wrap"><table class="uf-table"><thead><tr><th scope="col">' . esc_html__( 'Name', 'unfold' ) . '</th><th scope="col">' . esc_html__( 'Email', 'unfold' ) . '</th><th scope="col">' . esc_html__( 'Account', 'unfold' ) . '</th><th scope="col">' . esc_html__( 'Role & review authority', 'unfold' ) . '</th></tr></thead><tbody>';
 		foreach ( $users as $u ) {
-			$locked = $u['is_self'] || ( 'lead' === $u['role'] && ! $is_admin ) || ! $u['verified'];
+			$is_primary_lead = Unfold_Accounts::is_designated_lead_email( $u['email'] );
+			$locked          = $u['is_self'] || $is_primary_lead || ( 'lead' === $u['role'] && ! $is_admin ) || ! $u['verified'];
 			$opts   = array(
 				'member'     => array( 'unfold_member', __( 'Member (submit own)', 'unfold' ) ),
 				'instructor' => array( 'unfold_instructor', __( 'Instructor (can review assigned)', 'unfold' ) ),
@@ -395,6 +396,8 @@ class Unfold_Portals {
 			$sel .= '</select>';
 			if ( ! $u['verified'] ) {
 				$status = '<span class="uf-state uf-state--failed">' . esc_html__( 'Email unverified', 'unfold' ) . '</span>';
+			} elseif ( 'lead' === $u['role'] && $is_primary_lead ) {
+				$status = '<span class="uf-state uf-state--approved">' . esc_html__( 'Primary Lead Instructor', 'unfold' ) . '</span>';
 			} elseif ( 'lead' === $u['role'] ) {
 				$status = '<span class="uf-state uf-state--approved">' . esc_html__( 'Lead Instructor', 'unfold' ) . '</span>';
 			} elseif ( 'instructor' === $u['role'] ) {

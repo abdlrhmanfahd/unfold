@@ -74,6 +74,8 @@ if ! wp --allow-root --path="${WP_ROOT}" core is-installed >/dev/null 2>&1; then
     echo "[unfold] Bootstrap complete."
 fi
 
+wp --allow-root --path="${WP_ROOT}" core update-db --quiet 2>/dev/null || true
+
 # 8. Ensure a persistent worker token exists and export it for the built-in AI extractor.
 TOKEN_FILE="${DATA_DIR}/worker-token.txt"
 HAS_HASH="$(wp --allow-root --path="${WP_ROOT}" option get unfold_worker_token_hash 2>/dev/null || true)"

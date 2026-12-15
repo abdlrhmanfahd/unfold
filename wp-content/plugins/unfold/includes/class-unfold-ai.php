@@ -21,6 +21,9 @@ class Unfold_AI {
 	const CURATED_MODELS = array(
 		'gemini'        => array( 'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.1-pro-preview', 'gemini-3.1-pro', 'gemini-3.1-flash', 'gemini-3.1-flash-lite-preview', 'gemini-3.1-flash-lite' ),
 		'openai_compat' => array(
+			'openai/gpt-oss-120b',
+			'qwen/qwen3.8-27b',
+			'openai/gpt-oss-20b',
 			'llama-3.3-70b-versatile',
 			'llama-3.1-8b-instant',
 			'meta-llama/llama-4-scout-17b-16e-instruct',
@@ -529,7 +532,7 @@ class Unfold_AI {
 					$body = json_decode( (string) wp_remote_retrieve_body( $res ), true );
 					foreach ( (array) ( $body['data'] ?? array() ) as $m ) {
 						$id = sanitize_text_field( (string) ( $m['id'] ?? '' ) );
-						if ( '' !== $id && false === stripos( $id, 'whisper' ) && false === stripos( $id, 'tts' ) && false === stripos( $id, 'embedding' ) ) {
+						if ( '' !== $id && ! preg_match( '/(?:whisper|tts|embedding|orpheus|guard|moderation|rerank|transcribe|speech|audio|flux|dall-e|imagen)/i', $id ) ) {
 							$live[] = $id;
 						}
 					}

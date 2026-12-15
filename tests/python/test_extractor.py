@@ -626,6 +626,38 @@ class ExtractorWorkerTests(unittest.TestCase):
                 self.assertIsNone(uw.generate_cover_image(uw.LLMClient("ollama"), sample))
                 get_mock.assert_not_called()
 
+    def test_openai_compat_retries_on_413_and_json_validate_failed_and_uses_tight_groq_budget(self):
+        client = uw.LLMClient(
+            "openai_compat",
+            model="openai/gpt-oss-120b",
+            api_key="gsk_demo_key_1234",
+            base_url="https://api.groq.com/openai/v1",
+        )
+        self.assertTrue(client._is_tight_tpm_openai())
+
+        too_large = mock.Mock(ok=False, status_code=413, headers={}, text='{"error":{"message":"Request too large"}}')
+        too_large.json.return_value = {"error": {"message": "Request too large"}}
+        bad_json_mode = mock.Mock(ok=False, status_code=400, headers={}, text='{"error":{"message":"json_validate_failed"}}')
+        bad_json_mode.json.return_value = {"error": {"message": "json_validate_failed"}}
+        ok_resp = mock.Mock(ok=True, status_code=200, headers={})
+        ok_resp.json.return_value = {
+            "choices": [{"message": {"content": '{"schema_version":"0.2","ok":true}'}}],
+            "usage": {"prompt_tokens": 900, "completion_tokens": 50},
+        }
+
+        long_parts = [{"type": "text", "text": "context line " * 1100}]
+        with mock.patch.object(uw.requests, "post", side_effect=[too_large, bad_json_mode, ok_resp]) as post:
+            res, meta = client.ask_json("sys", long_parts, max_tokens=16384)
+        self.assertTrue(res["ok"])
+        self.assertEqual(meta["model"], "openai/gpt-oss-120b")
+        self.assertEqual(post.call_count, 3)
+        self.assertEqual(post.call_args_list[0].kwargs["json"]["response_format"], {"type": "json_object"})
+        self.assertNotIn("response_format", post.call_args_list[2].kwargs["json"])
+        self.assertLess(
+            len(post.call_args_list[2].kwargs["json"]["messages"][1]["content"]),
+            len(post.call_args_list[0].kwargs["json"]["messages"][1]["content"]),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

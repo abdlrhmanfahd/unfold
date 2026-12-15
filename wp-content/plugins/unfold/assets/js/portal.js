@@ -78,8 +78,8 @@
 		if ( u.mode === 'preset' && presets.some( function ( p ) { return p.id === u.preset_id; } ) ) activeVal = 'preset:' + u.preset_id;
 
 		var FREE_API_PROFILES = [
-			{ id: 'gemini', label: 'Gemini (Free)', provider: 'gemini', base_url: '', keyUrl: 'https://aistudio.google.com/apikey', keyLabel: 'Get Free Gemini API Key ↗', models: [ 'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.1-pro', 'gemini-3.1-flash', 'gemini-3.1-flash-lite' ] },
-			{ id: 'groq', label: 'Groq (Free)', provider: 'openai_compat', base_url: 'https://api.groq.com/openai/v1', keyUrl: 'https://console.groq.com/keys', keyLabel: 'Get Free Groq API Key ↗', models: [ 'llama-3.3-70b-versatile', 'llama-3.1-8b-instant', 'meta-llama/llama-4-scout-17b-16e-instruct', 'qwen/qwen3-32b' ] },
+			{ id: 'gemini', label: 'Gemini (Free)', provider: 'gemini', base_url: '', keyUrl: 'https://aistudio.google.com/apikey', keyLabel: 'Get Free Gemini API Key ↗', models: [ 'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.1-pro-preview', 'gemini-3.1-pro', 'gemini-3.1-flash', 'gemini-3.1-flash-lite-preview', 'gemini-3.1-flash-lite' ] },
+			{ id: 'groq', label: 'Groq (Free)', provider: 'openai_compat', base_url: 'https://api.groq.com/openai/v1', keyUrl: 'https://console.groq.com/keys', keyLabel: 'Get Free Groq API Key ↗', models: [ 'openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b', 'llama-3.3-70b-versatile', 'llama-3.1-8b-instant' ] },
 			{ id: 'openrouter', label: 'OpenRouter (Free)', provider: 'openai_compat', base_url: 'https://openrouter.ai/api/v1', keyUrl: 'https://openrouter.ai/keys', keyLabel: 'Get Free OpenRouter Key ↗', models: [ 'openrouter/free', 'meta-llama/llama-3.3-70b-instruct:free', 'qwen/qwen3-235b-a22b:free', 'google/gemma-4-27b-it:free' ] },
 			{ id: 'cerebras', label: 'Cerebras (Free)', provider: 'openai_compat', base_url: 'https://api.cerebras.ai/v1', keyUrl: 'https://cloud.cerebras.ai/', keyLabel: 'Get Free Cerebras Key ↗', models: [ 'llama-3.3-70b', 'qwen-3-32b' ] },
 			{ id: 'mistral', label: 'Mistral (Free)', provider: 'openai_compat', base_url: 'https://api.mistral.ai/v1', keyUrl: 'https://console.mistral.ai/api-keys', keyLabel: 'Get Free Mistral Key ↗', models: [ 'mistral-small-latest', 'codestral-latest' ] },
@@ -178,9 +178,12 @@
 			msgEl = host.querySelector( '[data-uf-ai-msg]' );
 		var fetchT = null, fetchSeq = 0;
 
-		function populateModels( list, desired ) {
+		function populateModels( list, desired, strictLive ) {
 			var items = ( list && list.length ) ? list.slice() : ( curated[ provEl.value ] || [] ).slice();
-			if ( desired && items.indexOf( desired ) === -1 && desired !== '__custom__' ) items.unshift( desired );
+			if ( desired && items.indexOf( desired ) === -1 && desired !== '__custom__' ) {
+				if ( strictLive && items.length ) desired = items[ 0 ];
+				else items.unshift( desired );
+			}
 			modelSel.innerHTML = items.map( function ( m ) {
 				return '<option value="' + esc( m ) + '">' + esc( m ) + '</option>';
 			} ).join( '' ) + '<option value="__custom__">Other (custom model)…</option>';
@@ -228,7 +231,7 @@
 			var k = rawKey.trim();
 			if ( ! k ) return null;
 			if ( k.indexOf( 'AIza' ) === 0 ) return { provider: 'gemini', label: 'Google Gemini', base_url: '', model: defs.gemini || 'gemini-4-hydrogen' };
-			if ( k.indexOf( 'gsk_' ) === 0 ) return { provider: 'openai_compat', label: 'Groq', base_url: 'https://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile' };
+			if ( k.indexOf( 'gsk_' ) === 0 ) return { provider: 'openai_compat', label: 'Groq', base_url: 'https://api.groq.com/openai/v1', model: 'openai/gpt-oss-120b' };
 			if ( k.indexOf( 'sk-or-' ) === 0 ) return { provider: 'openai_compat', label: 'OpenRouter', base_url: 'https://openrouter.ai/api/v1', model: 'openrouter/free' };
 			if ( k.indexOf( 'csk-' ) === 0 ) return { provider: 'openai_compat', label: 'Cerebras', base_url: 'https://api.cerebras.ai/v1', model: 'llama-3.3-70b' };
 			if ( k.indexOf( 'sk-ant-' ) === 0 ) return { provider: 'anthropic', label: 'Anthropic', base_url: '', model: 'claude-sonnet-4-6' };
@@ -246,7 +249,7 @@
 			} ).then( function ( res ) {
 				if ( seq !== fetchSeq || provEl.value !== reqProv ) return;
 				var models = ( res && res.models ) || [];
-				populateModels( models, preferred || ( models[ 0 ] || '' ) );
+				populateModels( models, preferred || ( models[ 0 ] || '' ), Boolean( res && res.live ) );
 				if ( res && res.live ) {
 					msgEl.textContent = ( detectedLabel ? 'Detected ' + detectedLabel + ' · ' : '' ) + 'Loaded ' + models.length + ' live models from your key.';
 				} else if ( detectedLabel ) {

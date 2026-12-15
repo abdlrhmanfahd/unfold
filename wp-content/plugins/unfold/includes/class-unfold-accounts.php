@@ -22,12 +22,14 @@ class Unfold_Accounts {
 	const VERIFY_TTL       = 2 * DAY_IN_SECONDS;
 	const OTP_TTL          = 15 * MINUTE_IN_SECONDS;
 	const OTP_MAX_ATTEMPTS = 5;
-	const DEFAULT_DOMAINS  = array( 'kau.edu.sa', 'stu.kau.edu.sa' );
+	const DEFAULT_DOMAINS     = array( 'kau.edu.sa', 'stu.kau.edu.sa' );
+	const DEFAULT_LEAD_EMAILS = array( 'mjabdulaal@kau.edu.sa' );
 
 	public static function init() {
 		add_action( 'init', array( __CLASS__, 'maybe_install_roles' ) );
 		add_action( 'init', array( __CLASS__, 'handle_forms' ) );
 		add_action( 'init', array( __CLASS__, 'handle_verify_link' ) );
+		add_action( 'wp_login', array( __CLASS__, 'on_login_sync_lead' ), 10, 2 );
 		add_action( 'admin_init', array( __CLASS__, 'keep_out_of_admin' ) );
 		add_filter( 'show_admin_bar', array( __CLASS__, 'admin_bar' ) );
 		add_filter( 'login_redirect', array( __CLASS__, 'login_redirect' ), 10, 3 );
@@ -120,6 +122,7 @@ class Unfold_Accounts {
 			$admin->add_cap( self::CAP_MANAGE_ROLES );
 		}
 		update_option( 'unfold_roles_version', UNFOLD_VERSION );
+		self::sync_designated_leads();
 	}
 
 	public static function can_manage_roles( $user = null ) {
@@ -235,6 +238,9 @@ class Unfold_Accounts {
 		if ( user_can( $target, 'manage_options' ) ) {
 			return new WP_Error( 'unfold_protected', __( 'Site administrators can only be changed in wp-admin.', 'unfold' ), array( 'status' => 403 ) );
 		}
+		if ( self::is_designated_lead_email( $target->user_email ) && 'unfold_lead_instructor' !== $new_role ) {
+			return new WP_Error( 'unfold_protected', __( 'This email is configured as a primary Lead Instructor and cannot be demoted from the portal.', 'unfold' ), array( 'status' => 403 ) );
+		}
 		$is_admin = user_can( $actor_id, 'manage_options' );
 		if ( user_can( $target, self::CAP_MANAGE_ROLES ) && ! $is_admin ) {
 			return new WP_Error( 'unfold_protected', __( 'Only a site administrator can change a Lead Instructor.', 'unfold' ), array( 'status' => 403 ) );
@@ -315,6 +321,60 @@ class Unfold_Accounts {
 		return '' !== $domain && in_array( $domain, $allowed, true );
 	}
 
+	/** @return string[] lower-case emails granted primary Lead Instructor authority, defaulting to Mjabdulaal@kau.edu.sa. */
+	public static function lead_instructor_emails() {
+		$raw = defined( 'UNFOLD_LEAD_INSTRUCTOR_EMAILS' )
+			? (string) UNFOLD_LEAD_INSTRUCTOR_EMAILS
+			: (string) get_option( 'unfold_lead_instructor_emails', '' );
+		$out = array();
+		foreach ( preg_split( '/[\s,]+/', strtolower( $raw ) ) as $e ) {
+			$e = trim( $e );
+			if ( '' !== $e && filter_var( $e, FILTER_VALIDATE_EMAIL ) ) {
+				$out[] = $e;
+			}
+		}
+		return $out ? array_values( array_unique( $out ) ) : self::DEFAULT_LEAD_EMAILS;
+	}
+
+	public static function is_designated_lead_email( $email ) {
+		$email = strtolower( trim( (string) $email ) );
+		return '' !== $email && in_array( $email, self::lead_instructor_emails(), true );
+	}
+
+	/** Automatically promote verified accounts whose email matches a configured primary Lead Instructor. */
+	public static function promote_if_designated_lead( $user ) {
+		if ( is_numeric( $user ) ) {
+			$user = get_userdata( (int) $user );
+		}
+		if ( ! ( $user instanceof WP_User ) || ! $user->exists() ) {
+			return false;
+		}
+		if ( self::is_unverified( $user->ID ) || user_can( $user, 'manage_options' ) ) {
+			return false;
+		}
+		if ( ! self::is_designated_lead_email( $user->user_email ) ) {
+			return false;
+		}
+		self::maybe_install_roles();
+		if ( ! in_array( 'unfold_lead_instructor', (array) $user->roles, true ) ) {
+			$user->set_role( 'unfold_lead_instructor' );
+		}
+		return true;
+	}
+
+	public static function on_login_sync_lead( $user_login, $user ) {
+		self::promote_if_designated_lead( $user );
+	}
+
+	public static function sync_designated_leads() {
+		foreach ( self::lead_instructor_emails() as $email ) {
+			$user = get_user_by( 'email', $email );
+			if ( $user ) {
+				self::promote_if_designated_lead( $user );
+			}
+		}
+	}
+
 	public static function is_unverified( $user_id ) {
 		return '0' === get_user_meta( $user_id, 'unfold_email_verified', true );
 	}
@@ -387,6 +447,7 @@ class Unfold_Accounts {
 		}
 		update_user_meta( $uid, 'unfold_email_verified', '1' );
 		self::clear_verification_meta( $uid );
+		self::promote_if_designated_lead( $uid );
 		wp_set_current_user( $uid );
 		wp_set_auth_cookie( $uid, false, is_ssl() );
 		wp_safe_redirect( self::home_for( get_userdata( $uid ) ) );
@@ -471,11 +532,18 @@ class Unfold_Accounts {
 		$login = sanitize_text_field( self::post_str( 'log' ) );
 		$user  = is_email( $login ) ? get_user_by( 'email', $login ) : get_user_by( 'login', $login );
 		// Same reply whatever happens, and at most one email per account per minute.
+		$sent = false;
 		if ( $user && self::is_unverified( $user->ID ) && ! get_transient( 'unfold_resend_' . $user->ID ) ) {
 			set_transient( 'unfold_resend_' . $user->ID, 1, MINUTE_IN_SECONDS );
-			self::send_verification( $user->ID );
+			$sent = self::send_verification( $user->ID );
+		} else {
+			$sent = true;
 		}
-		self::flash( 'login_notice', __( 'If that account is waiting for confirmation, a new link and code are on their way.', 'unfold' ) );
+		if ( ! $sent ) {
+			self::flash( 'verify_error', __( 'Could not send confirmation email. Please try again in a minute or check SMTP settings.', 'unfold' ) );
+		} else {
+			self::flash( 'login_notice', __( 'If that account is waiting for confirmation, a new link and code are on their way.', 'unfold' ) );
+		}
 		if ( '' !== $login ) {
 			self::flash( 'verify_email', $login );
 		}
@@ -510,6 +578,7 @@ class Unfold_Accounts {
 		}
 		update_user_meta( $user->ID, 'unfold_email_verified', '1' );
 		self::clear_verification_meta( $user->ID );
+		self::promote_if_designated_lead( $user );
 		wp_set_current_user( $user->ID );
 		wp_set_auth_cookie( $user->ID, false, is_ssl() );
 		wp_safe_redirect( self::home_for( $user ) );
@@ -641,6 +710,7 @@ class Unfold_Accounts {
 		reset_password( $user, $new_pass );
 		update_user_meta( $user->ID, 'unfold_email_verified', '1' );
 		self::clear_verification_meta( $user->ID );
+		self::promote_if_designated_lead( $user );
 		wp_safe_redirect( Unfold_Portals::url( 'login', array( 'reset' => '1' ) ) );
 		exit;
 	}
@@ -777,11 +847,13 @@ class Unfold_Accounts {
 		if ( is_user_logged_in() ) {
 			return self::login_shortcode();
 		}
-		$done        = self::flash( 'registered' );
-		$verify_mail = $done ?: self::flash( 'verify_email' );
-		$verify_err  = self::flash( 'verify_error' );
+		$done          = self::flash( 'registered' );
+		$verify_mail   = $done ?: self::flash( 'verify_email' );
+		$verify_err    = self::flash( 'verify_error' );
+		$verify_notice = self::flash( 'login_notice' );
 		if ( $verify_mail ) {
 			$body = ( $verify_err ? '<div class="uf-alert uf-alert--error" role="alert">' . esc_html( $verify_err ) . '</div>' : '' )
+				. ( $verify_notice ? '<div class="uf-alert uf-alert--ok" role="status">' . esc_html( $verify_notice ) . '</div>' : '' )
 				. '<p>' . esc_html( sprintf( __( 'We sent a 6-digit verification code (valid for 15 minutes) and a confirmation link to %s. Enter the code below or open the link in your KAU inbox.', 'unfold' ), $verify_mail ) ) . '</p>'
 				. self::otp_form( $verify_mail )
 				. '<form method="post" class="uf-inline-form">' . wp_nonce_field( 'unfold_resend', '_unfold_resend', true, false )

@@ -448,7 +448,7 @@ test( 'UnfoldWorldDrive handles odd-byte plan grids, Ackermann driving, wall sli
 	assert.ok( Math.abs( scan.points[ 2 ] - ( -0.35 + api.DRIVE.lidarHeight ) ) < 0.01 );
 } );
 
-test( 'Workspace AI selector defaults to Gemini, removes Quick Extract, and shows Gemini guide only when Gemini is chosen', () => {
+test( 'Workspace AI selector defaults to Gemini, removes Quick Extract, and shows Gemini guide only when Gemini is chosen', async () => {
 	const win = loadBrowserScript( 'wp-content/plugins/unfold/assets/js/portal.js' );
 	const mountAi = win.UnfoldPortalHelpers && win.UnfoldPortalHelpers.mountAi;
 	assert.ok( mountAi, 'UnfoldPortalHelpers.mountAi should be exported' );
@@ -590,4 +590,51 @@ test( 'Workspace AI selector defaults to Gemini, removes Quick Extract, and show
 	provEl2.value = 'openai_compat';
 	provEl2.trigger( 'change' );
 	assert.equal( ctrl2.hasCredentials(), false );
+
+	// Live Groq model fetch drops absent defaults instead of keeping a 404 model selected.
+	const provEl3 = makeEl();
+	const keyEl3 = makeEl();
+	const urlEl3 = makeEl();
+	const urlRow3 = makeEl();
+	const modelSel3 = makeEl();
+	const modelCustom3 = makeEl();
+	const msgEl3 = makeEl();
+	const refreshBtn3 = makeEl();
+	provEl3.value = 'gemini';
+	const host3 = {
+		innerHTML: '',
+		querySelector( sel ) {
+			return {
+				'[data-uf-ai-byok]': makeEl(),
+				'[data-uf-gemini-guide]': makeEl(),
+				'[data-uf-groq-guide]': makeEl(),
+				'[data-uf-api-key-link]': makeEl(),
+				'[data-uf-ai-img-note]': makeEl(),
+				'[data-uf-ai-provider]': provEl3,
+				'[data-uf-ai-model-select]': modelSel3,
+				'[data-uf-ai-model-custom]': modelCustom3,
+				'[data-uf-ai-url-row]': urlRow3,
+				'[data-uf-ai-url]': urlEl3,
+				'[data-uf-ai-key]': keyEl3,
+				'[data-uf-ai-status]': makeEl(),
+				'[data-uf-ai-clear]': makeEl(),
+				'[data-uf-ai-msg]': msgEl3,
+				'[data-uf-ai-refresh]': refreshBtn3,
+				'[data-uf-ai-save]': makeEl(),
+			}[ sel ] || null;
+		},
+		querySelectorAll: () => [],
+	};
+	const ctrl3 = mountAi( host3, {
+		ai: {
+			presets: [],
+			user: { mode: 'byok', provider: 'openai_compat', model: 'llama-3.3-70b-versatile', base_url: 'https://api.groq.com/openai/v1', has_key: true, key_hint: 'MSUZ' },
+			defaults: { gemini: 'gemini-4-hydrogen', openai_compat: 'llama-3.3-70b-versatile' },
+			models: { gemini: [ 'gemini-4-hydrogen' ], openai_compat: [ 'llama-3.3-70b-versatile' ] },
+		},
+		api: async () => ( { live: true, models: [ 'openai/gpt-oss-120b', 'qwen/qwen3.8-27b' ] } ),
+	} );
+	refreshBtn3.trigger( 'click' );
+	await new Promise( r => setImmediate( r ) );
+	assert.equal( ctrl3.payload().model, 'openai/gpt-oss-120b' );
 } );

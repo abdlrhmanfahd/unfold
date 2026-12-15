@@ -257,6 +257,33 @@ try {
 		if ( 'byok' !== ( $default_ai['mode'] ?? '' ) || 'gemini' !== ( $default_ai['provider'] ?? '' ) || 'gemini-4-hydrogen' !== ( $default_ai['model'] ?? '' ) ) {
 			throw new RuntimeException( 'Expected fresh user AI config to default to Gemini gemini-4-hydrogen.' );
 		}
+		$prev_lead_opt = get_option( 'unfold_lead_instructor_emails', null );
+		try {
+			if ( array( 'mjabdulaal@kau.edu.sa' ) !== Unfold_Accounts::lead_instructor_emails()
+				|| ! Unfold_Accounts::is_designated_lead_email( 'Mjabdulaal@kau.edu.sa' )
+				|| ! Unfold_Accounts::is_designated_lead_email( ' MJABDULAAL@KAU.EDU.SA ' )
+				|| Unfold_Accounts::is_designated_lead_email( 'other@kau.edu.sa' ) ) {
+				throw new RuntimeException( 'Expected default primary Lead Instructor email to match Mjabdulaal@kau.edu.sa.' );
+			}
+			update_option( 'unfold_lead_instructor_emails', get_userdata( $student_id )->user_email );
+			update_user_meta( $student_id, 'unfold_email_verified', '0' );
+			if ( false !== Unfold_Accounts::promote_if_designated_lead( $student_id ) ) {
+				throw new RuntimeException( 'Expected unverified designated lead account not to be promoted.' );
+			}
+			update_user_meta( $student_id, 'unfold_email_verified', '1' );
+			if ( true !== Unfold_Accounts::promote_if_designated_lead( $student_id )
+				|| 'lead' !== Unfold_Accounts::role_key_for( get_userdata( $student_id ) ) ) {
+				throw new RuntimeException( 'Expected verified designated lead account to be promoted to unfold_lead_instructor.' );
+			}
+			$demote_res = Unfold_Accounts::set_portal_role( $lead_id, $student_id, 'unfold_member' );
+			if ( ! is_wp_error( $demote_res ) || 'unfold_protected' !== $demote_res->get_error_code() ) {
+				throw new RuntimeException( 'Expected set_portal_role to block demoting a primary Lead Instructor.' );
+			}
+		} finally {
+			null === $prev_lead_opt
+				? delete_option( 'unfold_lead_instructor_emails' )
+				: update_option( 'unfold_lead_instructor_emails', $prev_lead_opt );
+		}
 	} finally {
 		wp_set_current_user( 0 );
 		$wdir = Unfold_Worlds::world_dir( $w_id );

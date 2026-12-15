@@ -342,10 +342,10 @@ def _summarize_csv(z: zipfile.ZipFile, path: str) -> str:
     return "\n".join(out)
 
 
-def build_context(z: zipfile.ZipFile, files: list[dict], report: str | None) -> str:
+def build_context(z: zipfile.ZipFile, files: list[dict], report: str | None, max_chars: int = MAX_CONTEXT_CHARS) -> str:
     """Inventory plus extra PDFs/DOCXs, MD files, CSV stats, and runtime code within budget."""
     parts: list[str] = []
-    budget = MAX_CONTEXT_CHARS
+    budget = int(max_chars)
 
     def add(title: str, body: str) -> bool:
         nonlocal budget
@@ -373,7 +373,8 @@ def build_context(z: zipfile.ZipFile, files: list[dict], report: str | None) -> 
         else:
             for it in items:
                 inv.append(f"{it['path']}  [{it['kind']}, {human_size(it['size'])}]")
-    inventory = "\n".join(inv)[:25_000]
+    inv_cap = min(25_000, max(1200, int(max_chars) // 3))
+    inventory = "\n".join(inv)[:inv_cap]
     parts.append(f"<inventory count=\"{len(files)}\">\n{inventory}\n</inventory>\n")
     budget -= len(inventory)
 
@@ -1174,6 +1175,20 @@ def _close_response(resp) -> None:
         close()
 
 
+def _extract_http_error(resp: requests.Response) -> str:
+    try:
+        err = (resp.json() or {}).get("error") or {}
+        if isinstance(err, dict):
+            msg = str(err.get("message") or "").strip()
+            if msg:
+                return msg[:240]
+        elif err:
+            return str(err)[:240]
+    except Exception:  # noqa: BLE001
+        pass
+    return re.sub(r"\s+", " ", (getattr(resp, "text", None) or "")).strip()[:240]
+
+
 class LLMClient:
     """Unified client supporting free Gemini, local Ollama, OpenAI-compatible endpoints, local rules, or optional Anthropic."""
 
@@ -1232,14 +1247,17 @@ class LLMClient:
 
     @staticmethod
     def _gemini_error_detail(resp: requests.Response) -> str:
-        try:
-            err = (resp.json() or {}).get("error") or {}
-            msg = str(err.get("message") or "").strip()
-            if msg:
-                return msg[:200]
-        except Exception:  # noqa: BLE001
-            pass
-        return re.sub(r"\s+", " ", (resp.text or "")).strip()[:200]
+        return _extract_http_error(resp)[:200]
+
+    def _is_tight_tpm_openai(self) -> bool:
+        if self.provider != "openai_compat":
+            return False
+        base = (
+            self.base_url
+            or (os.environ.get("UNFOLD_AI_BASE_URL") if self.use_server_key else "")
+            or "https://api.groq.com/openai/v1"
+        ).lower()
+        return "api.groq.com" in base
 
     @staticmethod
     def _retry_after_seconds(resp: requests.Response, default_s: float) -> float:
@@ -1512,50 +1530,74 @@ class LLMClient:
             key = ""
         if not key and not self.use_server_key:
             raise RuntimeError("Missing API key for OpenAI-compatible provider.")
-        capped_tokens = min(int(max_tokens), 16384)
+        tight = self._is_tight_tpm_openai()
+        capped_tokens = min(int(max_tokens), 4096 if tight else 16384)
         text_chunks = []
         for p in parts:
             if p["type"] == "pdf":
-                text_chunks.append(f'<report name="{p["title"]}">\n{pdf_text(p["bytes"])}\n</report>')
+                text_chunks.append(f'<report name="{p["title"]}">\n{pdf_text(p["bytes"], max_chars=7000 if tight else 120_000)}\n</report>')
             else:
                 text_chunks.append(p["text"])
+        user_text = "\n\n".join(text_chunks)
+        if tight and len(user_text) > 16_000:
+            user_text = user_text[:16_000] + "\n...[truncated for TPM budget]..."
         headers = {"Content-Type": "application/json"}
         if key:
             headers["Authorization"] = f"Bearer {key}"
         messages = [
             {"role": "system", "content": system},
-            {"role": "user", "content": "\n\n".join(text_chunks)},
+            {"role": "user", "content": user_text},
         ]
+        use_json_format = True
+        shrinks_left = 2
         for attempt in (1, 2):
             r = None
             last_req_err = None
-            for try_idx in range(3):
+            for try_idx in range(4):
+                payload: dict = {"model": self.model, "messages": messages, "max_tokens": capped_tokens, "temperature": 0.1}
+                if use_json_format:
+                    payload["response_format"] = {"type": "json_object"}
                 try:
                     r = requests.post(
                         f"{base}/chat/completions",
                         headers=headers,
-                        json={"model": self.model, "messages": messages, "max_tokens": capped_tokens, "temperature": 0.1, "response_format": {"type": "json_object"}},
+                        json=payload,
                         timeout=180,
                     )
                     last_req_err = None
                 except (requests.Timeout, requests.ConnectionError) as exc:
                     last_req_err = exc
                     r = None
-                    if try_idx < 2:
+                    if try_idx < 3:
                         time.sleep(3 * (try_idx + 1))
                         continue
                     raise
-                if r.status_code == 429 and try_idx < 2:
+                err_msg = _extract_http_error(r) if not r.ok else ""
+                err_low = err_msg.lower()
+                if (r.status_code == 413 or (r.status_code == 400 and any(k in err_low for k in ("too large", "maximum context", "rate_limit_exceeded", "request entity")))) and shrinks_left > 0 and len(messages[1]["content"]) > 4000:
+                    shrinks_left -= 1
+                    cur_u = str(messages[1]["content"])
+                    messages = [messages[0], {"role": "user", "content": cur_u[:max(4000, int(len(cur_u) * 0.55))] + "\n...[truncated]..."}]
+                    continue
+                if r.status_code == 400 and use_json_format and any(k in err_low for k in ("json_validate_failed", "response_format", "json_object", "failed to generate json")):
+                    use_json_format = False
+                    continue
+                if r.status_code == 429 and try_idx < 3:
                     time.sleep(self._retry_after_seconds(r, 4.0 * (2 ** try_idx)))
                     continue
-                if r.status_code not in (500, 502, 503, 504) or try_idx == 2:
+                if r.status_code not in (500, 502, 503, 504) or try_idx == 3:
                     break
                 time.sleep(3 * (try_idx + 1))
             if last_req_err is not None:
                 raise last_req_err
-            r.raise_for_status()
+            if not r.ok:
+                detail = _extract_http_error(r)
+                raise RuntimeError(f"AI endpoint returned HTTP {r.status_code}" + (f" ({detail})" if detail else "."))
             body = r.json()
-            text = ((body.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+            msg = (body.get("choices") or [{}])[0].get("message") or {}
+            text = str(msg.get("content") or "").strip()
+            if not text and isinstance(msg.get("reasoning"), str) and "{" in msg["reasoning"]:
+                text = msg["reasoning"]
             try:
                 u = body.get("usage") or {}
                 usage = {"input_tokens": int(u.get("prompt_tokens") or 0), "output_tokens": int(u.get("completion_tokens") or 0), "cache_read_input_tokens": 0}
@@ -1563,9 +1605,10 @@ class LLMClient:
             except json.JSONDecodeError as e:
                 if attempt == 2:
                     raise RuntimeError(f"AI endpoint returned invalid JSON ({e.msg}).")
+                use_json_format = False
                 messages = messages + [
                     {"role": "assistant", "content": text},
-                    {"role": "user", "content": f"Invalid JSON ({e.msg}). Reply with the corrected JSON object only."},
+                    {"role": "user", "content": f"Invalid JSON ({e.msg}). Reply with the corrected JSON object only in content."},
                 ]
         raise RuntimeError("unreachable")
 
@@ -1632,7 +1675,13 @@ class LLMClient:
         raise RuntimeError(f"Unsupported provider: {self.provider}")
 
 
-def build_parts(zip_bytes: bytes | str, files: list[dict], report: str | None) -> list[dict]:
+def build_parts(
+    zip_bytes: bytes | str,
+    files: list[dict],
+    report: str | None,
+    max_context_chars: int = MAX_CONTEXT_CHARS,
+    max_report_chars: int | None = None,
+) -> list[dict]:
     if not report:
         raise ValueError("No report (PDF or Word) was found in the ZIP.")
     with _open_zip(zip_bytes) as z:
@@ -1644,12 +1693,15 @@ def build_parts(zip_bytes: bytes | str, files: list[dict], report: str | None) -
             report_note = f"The team report is the attached PDF ({report})."
         elif low.endswith(".docx"):
             data = _read_zip_limited(z, report, MAX_PDF_BYTES)
-            parts.append({"type": "text", "text": f'<report name="{report}">\n{docx_text(data)}\n</report>'})
+            txt = docx_text(data)
+            if max_report_chars and len(txt) > int(max_report_chars):
+                txt = txt[: int(max_report_chars)] + "\n...[truncated]..."
+            parts.append({"type": "text", "text": f'<report name="{report}">\n{txt}\n</report>'})
             report_note = f"The team report ({report}) is given as text above (tables flattened as rows separated by |)."
         else:
             raise ValueError("The report must be a PDF or a .docx file (old .doc is not supported).")
 
-        context = build_context(z, files, report)
+        context = build_context(z, files, report, max_chars=max_context_chars)
         parts.append({
             "type": "text",
             "text": (
@@ -2034,8 +2086,15 @@ def extract_project(client: LLMClient, zip_bytes: bytes | str, files: list[dict]
     if client.provider == "local_rules":
         return local_rules_extract(zip_bytes, files, report)
     skeleton, _ = local_rules_extract(zip_bytes, files, report)
-    parts = build_parts(zip_bytes, files, report)
-    if client.provider == "ollama" and not _is_thinking_model(client.model):
+    tight_openai = client._is_tight_tpm_openai()
+    parts = build_parts(
+        zip_bytes,
+        files,
+        report,
+        max_context_chars=9_000 if tight_openai else MAX_CONTEXT_CHARS,
+        max_report_chars=7_000 if tight_openai else None,
+    )
+    if (client.provider == "ollama" and not _is_thinking_model(client.model)) or tight_openai:
         system = SYSTEM_PROMPT + "\n\n" + _OLLAMA_COMPACT_TEMPLATE
     else:
         system = (
@@ -2044,7 +2103,7 @@ def extract_project(client: LLMClient, zip_bytes: bytes | str, files: list[dict]
             + "exactly; every property shown is required, use null where the report gives nothing:\n"
             + json.dumps(output_schema(schema), separators=(",", ":"))
         )
-    data, meta = client.ask_json(system, parts, max_tokens=65536, on_progress=on_progress)
+    data, meta = client.ask_json(system, parts, max_tokens=4096 if tight_openai else 65536, on_progress=on_progress)
     return enforce_rules(merge_with_skeleton(data, skeleton, files=files)), meta
 
 
@@ -2127,7 +2186,8 @@ def brief_score(client: LLMClient, zip_bytes: bytes | str, files: list[dict], re
         if not items:
             return None
         numbered = "\n".join(f'{k}. {i["text"]}  [brief: "{i.get("quote") or ""}"]' for k, i in enumerate(items))
-        v_parts = [doc_part(z, report), {"type": "text", "text": f"Other files in the project's ZIP:\n\n{build_context(z, files, report)}\n\nChecklist:\n{numbered}"}]
+        brief_ctx = build_context(z, files, report, max_chars=7_000 if client._is_tight_tpm_openai() else MAX_CONTEXT_CHARS)
+        v_parts = [doc_part(z, report), {"type": "text", "text": f"Other files in the project's ZIP:\n\n{brief_ctx}\n\nChecklist:\n{numbered}"}]
         verdicts, meta = _ask_brief(JUDGE_PROMPT, v_parts)
     by_id = {int(v.get("id", -1)): v for v in verdicts.get("items", []) if isinstance(v, dict)}
     out = []

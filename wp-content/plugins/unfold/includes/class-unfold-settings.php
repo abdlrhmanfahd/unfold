@@ -41,7 +41,8 @@ class Unfold_Settings {
 		if ( '' === trim( $domains ) ) {
 			$domains = implode( ', ', Unfold_Accounts::DEFAULT_DOMAINS );
 		}
-		$smtp = Unfold_Accounts::smtp_config();
+		$lead_emails = implode( ', ', Unfold_Accounts::lead_instructor_emails() );
+		$smtp        = Unfold_Accounts::smtp_config();
 		?>
 		<div class="wrap">
 			<h1><?php esc_html_e( 'Unfold settings', 'unfold' ); ?></h1>
@@ -59,6 +60,11 @@ class Unfold_Settings {
 						<th scope="row"><label for="unfold_allowed_domains"><?php esc_html_e( 'Sign-up email domains', 'unfold' ); ?></label></th>
 						<td><input type="text" class="regular-text" id="unfold_allowed_domains" name="unfold_allowed_domains" value="<?php echo esc_attr( $domains ); ?>">
 							<p class="description"><?php esc_html_e( 'Only emails at these domains can create an account (defaults to kau.edu.sa, stu.kau.edu.sa).', 'unfold' ); ?></p></td>
+					</tr>
+					<tr>
+						<th scope="row"><label for="unfold_lead_instructor_emails"><?php esc_html_e( 'Lead Instructor emails', 'unfold' ); ?></label></th>
+						<td><input type="text" class="regular-text" id="unfold_lead_instructor_emails" name="unfold_lead_instructor_emails" value="<?php echo esc_attr( $lead_emails ); ?>" <?php disabled( defined( 'UNFOLD_LEAD_INSTRUCTOR_EMAILS' ) ); ?>>
+							<p class="description"><?php esc_html_e( 'Verified accounts matching these emails automatically receive Lead Instructor (highest portal) authority and cannot be demoted from the portal (defaults to mjabdulaal@kau.edu.sa).', 'unfold' ); ?></p></td>
 					</tr>
 					<tr>
 						<th scope="row"><?php esc_html_e( 'Email / SMTP (no Brevo required)', 'unfold' ); ?></th>
@@ -103,7 +109,12 @@ class Unfold_Settings {
 									<p><label><?php esc_html_e( 'Base URL (Ollama / OpenAI-compatible)', 'unfold' ); ?><br>
 										<input type="url" class="regular-text" name="unfold_ai_presets[<?php echo esc_attr( $pid ); ?>][base_url]" placeholder="https://api.groq.com/openai/v1" value="<?php echo esc_attr( $p['base_url'] ); ?>"></label></p>
 									<p class="unfold-mb-0"><label><?php esc_html_e( 'API Key', 'unfold' ); ?><br>
-										<input type="password" class="regular-text" name="unfold_ai_presets[<?php echo esc_attr( $pid ); ?>][api_key]" autocomplete="new-password" placeholder="<?php echo '' !== $p['api_key_enc'] ? esc_attr( sprintf( __( 'Saved (…%s) — leave blank to keep', 'unfold' ), $p['key_hint'] ?: '****' ) ) : esc_attr__( 'Optional for local Ollama', 'unfold' ); ?>" value=""></label>
+										<?php
+										$empty_ph = ( 'ollama' === $p['provider'] )
+											? __( 'Optional for local Ollama', 'unfold' )
+											: __( 'Paste provider API key to enable', 'unfold' );
+										?>
+										<input type="password" class="regular-text" name="unfold_ai_presets[<?php echo esc_attr( $pid ); ?>][api_key]" autocomplete="new-password" placeholder="<?php echo '' !== $p['api_key_enc'] ? esc_attr( sprintf( __( 'Saved (…%s) — leave blank to keep', 'unfold' ), $p['key_hint'] ?: '****' ) ) : esc_attr( $empty_ph ); ?>" value=""></label>
 										<?php
 										$key_links = array(
 											'gemini'        => array( 'https://aistudio.google.com/apikey', __( 'Get free Gemini key ↗', 'unfold' ) ),
@@ -153,6 +164,7 @@ class Unfold_Settings {
 				<tbody>
 					<tr><th><?php esc_html_e( 'Site URL & PHP', 'unfold' ); ?></th><td><code><?php echo esc_html( home_url( '/' ) ); ?></code> · PHP <?php echo esc_html( PHP_VERSION ); ?></td></tr>
 					<tr><th><?php esc_html_e( 'Allowed Sign-up Domains', 'unfold' ); ?></th><td><code><?php echo esc_html( implode( ', ', Unfold_Accounts::allowed_domains() ) ); ?></code></td></tr>
+					<tr><th><?php esc_html_e( 'Primary Lead Instructor(s)', 'unfold' ); ?></th><td><code><?php echo esc_html( implode( ', ', Unfold_Accounts::lead_instructor_emails() ) ); ?></code></td></tr>
 					<tr><th><?php esc_html_e( 'SMTP Status', 'unfold' ); ?></th><td><?php echo $smtp['configured'] ? '<span class="unfold-txt-ok">' . esc_html( sprintf( __( 'Configured (%1$s:%2$d, %3$s)', 'unfold' ), $smtp['host'], $smtp['port'], $smtp['secure'] ) ) . '</span>' : '<span class="unfold-txt-err">' . esc_html__( 'Not configured yet (set SMTP above so KAU verification emails send).', 'unfold' ) . '</span>'; ?></td></tr>
 					<tr><th><?php esc_html_e( '3D World Worker', 'unfold' ); ?></th><td><?php echo esc_html( $world_seen ? sprintf( __( 'Last seen %s ago', 'unfold' ), human_time_diff( $world_seen ) ) : __( 'Not seen yet', 'unfold' ) ); ?> · <?php echo $world_auto ? esc_html__( 'Auto-launch configured', 'unfold' ) : esc_html__( 'Auto-launch not configured in wp-config.php', 'unfold' ); ?></td></tr>
 					<tr><th><?php esc_html_e( 'AI Extractor Worker', 'unfold' ); ?></th><td><?php echo esc_html( $extract_seen ? sprintf( __( 'Last seen %s ago', 'unfold' ), human_time_diff( $extract_seen ) ) : __( 'Not seen yet', 'unfold' ) ); ?> · <?php echo $extract_auto ? esc_html__( 'Auto-launch configured', 'unfold' ) : esc_html__( 'Auto-launch not configured in wp-config.php', 'unfold' ); ?></td></tr>
@@ -168,6 +180,11 @@ class Unfold_Settings {
 		}
 		$domains = sanitize_text_field( wp_unslash( $_POST['unfold_allowed_domains'] ?? '' ) );
 		update_option( 'unfold_allowed_domains', '' !== trim( $domains ) ? $domains : implode( ', ', Unfold_Accounts::DEFAULT_DOMAINS ) );
+		if ( ! defined( 'UNFOLD_LEAD_INSTRUCTOR_EMAILS' ) ) {
+			$lead_in = sanitize_text_field( wp_unslash( $_POST['unfold_lead_instructor_emails'] ?? '' ) );
+			update_option( 'unfold_lead_instructor_emails', '' !== trim( $lead_in ) ? $lead_in : implode( ', ', Unfold_Accounts::DEFAULT_LEAD_EMAILS ) );
+		}
+		Unfold_Accounts::sync_designated_leads();
 		if ( ! defined( 'UNFOLD_SMTP_HOST' ) ) {
 			update_option( 'unfold_smtp_host', sanitize_text_field( wp_unslash( $_POST['unfold_smtp_host'] ?? '' ) ) );
 		}

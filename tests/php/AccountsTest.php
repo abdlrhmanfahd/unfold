@@ -46,4 +46,19 @@ final class AccountsTest extends TestCase {
 		$this->assertFalse( $cfg['configured'] );
 		$this->assertSame( '', $cfg['host'] );
 	}
+
+	public function test_lead_instructor_emails_defaults_to_mjabdulaal(): void {
+		$this->assertSame( array( 'mjabdulaal@kau.edu.sa' ), Unfold_Accounts::lead_instructor_emails() );
+		$this->assertTrue( Unfold_Accounts::is_designated_lead_email( 'Mjabdulaal@kau.edu.sa' ) );
+		$this->assertTrue( Unfold_Accounts::is_designated_lead_email( ' MJABDULAAL@KAU.EDU.SA ' ) );
+		$this->assertFalse( Unfold_Accounts::is_designated_lead_email( 'someone@kau.edu.sa' ) );
+		$this->assertFalse( Unfold_Accounts::is_designated_lead_email( '' ) );
+	}
+
+	public function test_lead_instructor_emails_parses_custom_list_and_filters_invalid(): void {
+		$GLOBALS['unfold_test_options']['unfold_lead_instructor_emails'] = 'Mjabdulaal@kau.edu.sa, not-an-email , chair@kau.edu.sa  MJABDULAAL@KAU.EDU.SA';
+		$this->assertSame( array( 'mjabdulaal@kau.edu.sa', 'chair@kau.edu.sa' ), Unfold_Accounts::lead_instructor_emails() );
+		$this->assertTrue( Unfold_Accounts::is_designated_lead_email( 'chair@kau.edu.sa' ) );
+		$this->assertFalse( Unfold_Accounts::is_designated_lead_email( 'student@stu.kau.edu.sa' ) );
+	}
 }
