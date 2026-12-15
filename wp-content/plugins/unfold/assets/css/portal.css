@@ -276,6 +276,23 @@
 .uf-chat-import[open] .uf-chat-summary::before { content: '▾ '; }
 .uf-chat-import--proj { margin: 0 0 var(--uf-s4); }
 .uf-chat-json { width: 100%; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .82rem; padding: 10px 12px; border: 1px solid var(--uf-line-2); border-radius: 9px; resize: vertical; background: var(--uf-soft); color: var(--uf-ink); }
+.uf-upload-panel[hidden] { display: none !important; }
+.uf-mode-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-top: var(--uf-s3); }
+.uf-mode-tab { display: inline-flex; align-items: center; gap: 8px; font: inherit; font-size: .9rem; font-weight: 700; padding: 9px 14px; border-radius: 10px; border: 1px solid var(--uf-line-2); background: var(--uf-soft); color: var(--uf-ink-2); cursor: pointer; transition: border-color .15s, background .15s, color .15s, box-shadow .15s; }
+.uf-mode-tab:hover { border-color: var(--uf-accent); color: var(--uf-ink); }
+.uf-mode-tab.is-active { background: #fff; border-color: var(--uf-accent); color: var(--uf-ink); box-shadow: 0 0 0 2px rgba(11, 138, 122, .14); }
+.uf-mode-badge { font-size: .74rem; font-weight: 700; padding: 2px 8px; border-radius: 99px; background: rgba(11, 138, 122, .12); color: #065f46; }
+.uf-chat-steps { list-style: none; margin: 0 !important; padding: 0 !important; display: grid; gap: 12px; }
+.uf-chat-step { display: flex; align-items: flex-start; gap: 12px; padding: 12px 14px; border: 1px solid var(--uf-line); border-radius: 10px; background: var(--uf-soft); }
+.uf-chat-step-body { flex: 1; min-width: 0; display: grid; gap: 6px; }
+.uf-chat-drop { margin-top: 4px !important; padding: 18px 14px !important; background: #fff !important; }
+.uf-chat-json-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.uf-json-status { font-size: .8rem; font-weight: 600; color: var(--uf-muted); padding: 3px 9px; border-radius: 99px; background: #fff; border: 1px solid var(--uf-line); }
+.uf-json-status.is-ok { color: #067647; background: #ecfdf3; border-color: #abefc6; }
+.uf-json-status.is-bad { color: #b42318; background: #fef3f2; border-color: #fecdca; }
+.uf-btn--sm { padding: 5px 10px !important; font-size: .8rem !important; }
+.uf-paid-apis { margin-top: 6px; }
+.uf-paid-chip { border-style: dashed; }
 
 /* Live extraction progress */
 .uf-extract-body { flex: 1; min-width: 0; }

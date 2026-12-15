@@ -187,6 +187,33 @@ test( 'Simulation templates validate path_follow and speed_loop physics checks',
 
 	const noSpeed = T.check( 'speed_loop', { inputs: { v_ref: 0.5 }, streams: [] } );
 	assert.equal( noSpeed.ok, false );
+
+	const qcarTemplates = [ 'lidar_aeb', 'vision_gate', 'lane_keep', 'localization_ekf', 'mission_fsm' ];
+	for ( const id of qcarTemplates ) {
+		assert.equal( T.has( id ), true, 'Missing QCar 2 template: ' + id );
+		assert.ok( T.label( id ).length > 2, 'Missing label for: ' + id );
+		const res = T.check( id, { inputs: {}, streams: [] } );
+		assert.equal( res.ok, true, 'Parameter-driven check should pass without CSV: ' + id );
+		const els = {};
+		const makeSubEl = () => ( {
+			value: '',
+			textContent: '',
+			innerHTML: '',
+			clientWidth: 0,
+			classList: { add() {}, remove() {}, toggle() {} },
+			addEventListener() {},
+			setAttribute() {},
+		} );
+		const mountHost = {
+			innerHTML: '',
+			querySelector: sel => ( els[ sel ] = els[ sel ] || makeSubEl() ),
+			querySelectorAll: () => [],
+		};
+		const stop = T.mount( mountHost, id, { inputs: {}, streams: [] } );
+		assert.match( mountHost.innerHTML, /class="ufs"/ );
+		assert.equal( typeof stop, 'function' );
+		stop();
+	}
 } );
 
 test( 'Auth script toggles password visibility and ARIA state cleanly', () => {
@@ -637,4 +664,54 @@ test( 'Workspace AI selector defaults to Gemini, removes Quick Extract, and show
 	refreshBtn3.trigger( 'click' );
 	await new Promise( r => setImmediate( r ) );
 	assert.equal( ctrl3.payload().model, 'openai/gpt-oss-120b' );
+
+	// Paid API chips appear and switch provider, base_url, and models cleanly.
+	assert.match( host.innerHTML, /data-uf-paid-api="openai"/ );
+	assert.match( host.innerHTML, /data-uf-paid-api="anthropic"/ );
+	assert.match( host.innerHTML, /data-uf-paid-api="gemini_paid"/ );
+
+	const paidChips = [
+		{ id: 'openai', listeners: {}, classList: { toggle() {} }, getAttribute: a => ( a === 'data-uf-paid-api' ? 'openai' : null ), addEventListener( ev, fn ) { this.listeners[ ev ] = fn; } },
+		{ id: 'anthropic', listeners: {}, classList: { toggle() {} }, getAttribute: a => ( a === 'data-uf-paid-api' ? 'anthropic' : null ), addEventListener( ev, fn ) { this.listeners[ ev ] = fn; } },
+	];
+	const provEl4 = makeEl(), modelSel4 = makeEl(), modelCustom4 = makeEl(), urlEl4 = makeEl(), keyEl4 = makeEl(), msgEl4 = makeEl(), keyLink4 = makeEl();
+	provEl4.value = 'gemini';
+	const host4 = {
+		innerHTML: '',
+		querySelector( sel ) {
+			return {
+				'[data-uf-ai-byok]': makeEl(),
+				'[data-uf-gemini-guide]': makeEl(),
+				'[data-uf-groq-guide]': makeEl(),
+				'[data-uf-api-key-link]': keyLink4,
+				'[data-uf-ai-img-note]': makeEl(),
+				'[data-uf-ai-provider]': provEl4,
+				'[data-uf-ai-model-select]': modelSel4,
+				'[data-uf-ai-model-custom]': modelCustom4,
+				'[data-uf-ai-url-row]': makeEl(),
+				'[data-uf-ai-url]': urlEl4,
+				'[data-uf-ai-key]': keyEl4,
+				'[data-uf-ai-status]': makeEl(),
+				'[data-uf-ai-clear]': makeEl(),
+				'[data-uf-ai-msg]': msgEl4,
+				'[data-uf-ai-refresh]': makeEl(),
+				'[data-uf-ai-save]': makeEl(),
+			}[ sel ] || null;
+		},
+		querySelectorAll( sel ) {
+			if ( sel === '[data-uf-paid-api]' || sel === '[data-uf-free-api], [data-uf-paid-api]' ) return paidChips;
+			return [];
+		},
+	};
+	const ctrl4 = mountAi( host4, {
+		ai: { presets: [], user: { mode: 'byok', provider: 'gemini', model: 'gemini-4-hydrogen' }, defaults: {}, models: {} },
+		api: async () => ( { models: [] } ),
+	} );
+	paidChips[ 0 ].listeners.click();
+	assert.equal( ctrl4.payload().provider, 'openai_compat' );
+	assert.equal( ctrl4.payload().base_url, 'https://api.openai.com/v1' );
+	assert.equal( keyLink4.href, 'https://platform.openai.com/api-keys' );
+	paidChips[ 1 ].listeners.click();
+	assert.equal( ctrl4.payload().provider, 'anthropic' );
+	assert.equal( keyLink4.href, 'https://console.anthropic.com/settings/keys' );
 } );

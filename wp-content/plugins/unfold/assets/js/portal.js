@@ -84,15 +84,20 @@
 			{ id: 'cerebras', label: 'Cerebras (Free)', provider: 'openai_compat', base_url: 'https://api.cerebras.ai/v1', keyUrl: 'https://cloud.cerebras.ai/', keyLabel: 'Get Free Cerebras Key ↗', models: [ 'llama-3.3-70b', 'qwen-3-32b' ] },
 			{ id: 'mistral', label: 'Mistral (Free)', provider: 'openai_compat', base_url: 'https://api.mistral.ai/v1', keyUrl: 'https://console.mistral.ai/api-keys', keyLabel: 'Get Free Mistral Key ↗', models: [ 'mistral-small-latest', 'codestral-latest' ] },
 		];
+		var PAID_API_PROFILES = [
+			{ id: 'openai', label: 'OpenAI (Paid)', provider: 'openai_compat', base_url: 'https://api.openai.com/v1', keyUrl: 'https://platform.openai.com/api-keys', keyLabel: 'Get OpenAI API Key ↗', models: [ 'gpt-4.1', 'gpt-4.1-mini', 'gpt-5', 'gpt-5-mini' ] },
+			{ id: 'anthropic', label: 'Claude (Paid)', provider: 'anthropic', base_url: '', keyUrl: 'https://console.anthropic.com/settings/keys', keyLabel: 'Get Anthropic API Key ↗', models: [ 'claude-sonnet-4-6', 'claude-opus-4-6', 'claude-haiku-4-5' ] },
+			{ id: 'gemini_paid', label: 'Gemini (Paid)', provider: 'gemini', base_url: '', keyUrl: 'https://aistudio.google.com/apikey', keyLabel: 'Get Gemini API Key ↗', models: [ 'gemini-4-hydrogen', 'gemini-3.1-pro', 'gemini-3.1-pro-preview' ] },
+		];
 		function resolveKeyTarget( provider, rawUrl ) {
 			if ( provider === 'gemini' ) return FREE_API_PROFILES[ 0 ];
-			if ( provider === 'anthropic' ) return { id: 'anthropic', keyUrl: 'https://console.anthropic.com/settings/keys', keyLabel: 'Get Anthropic API Key ↗' };
+			if ( provider === 'anthropic' ) return PAID_API_PROFILES[ 1 ];
 			if ( provider === 'ollama' ) return { id: 'ollama', keyUrl: 'https://ollama.com/download', keyLabel: 'Install Ollama (Free Local) ↗' };
 			var low = String( rawUrl || '' ).toLowerCase();
 			if ( low.indexOf( 'openrouter.ai' ) !== -1 ) return FREE_API_PROFILES[ 2 ];
 			if ( low.indexOf( 'cerebras.ai' ) !== -1 ) return FREE_API_PROFILES[ 3 ];
 			if ( low.indexOf( 'mistral.ai' ) !== -1 ) return FREE_API_PROFILES[ 4 ];
-			if ( low.indexOf( 'api.openai.com' ) !== -1 ) return { id: 'openai', keyUrl: 'https://platform.openai.com/api-keys', keyLabel: 'Get OpenAI API Key ↗' };
+			if ( low.indexOf( 'api.openai.com' ) !== -1 ) return PAID_API_PROFILES[ 0 ];
 			return FREE_API_PROFILES[ 1 ];
 		}
 
@@ -101,18 +106,24 @@
 				+ '<span><strong>' + esc( p.label ) + '</strong><small>' + esc( p.provider + ' · ' + p.model ) + '</small></span></label>';
 		} ).join( '' )
 		+ '<label class="uf-ai-opt"><input type="radio" name="uf_ai_mode" value="byok"' + ( activeVal === 'byok' ? ' checked' : '' ) + '>'
-			+ '<span><strong>Free APIs &amp; My Own Key</strong><small>Pick a free cloud API (Gemini, Groq, OpenRouter, Cerebras, Mistral) — grab a key in one click and paste it below.</small></span></label>' : '';
+			+ '<span><strong>Free or Paid API Key</strong><small>Pick a Free or Paid cloud API (Gemini, Groq, OpenRouter, OpenAI, Claude) and paste your key below.</small></span></label>' : '';
 
 		var prov = u.provider || 'gemini';
 		var initModel = u.model || defs[ prov ] || '';
 		var initTarget = resolveKeyTarget( prov, u.base_url || '' );
-		host.innerHTML = '<p class="uf-ai-title">AI Model &amp; Free APIs</p>'
+		host.innerHTML = '<p class="uf-ai-title">AI Model &amp; API Key (Free or Paid)</p>'
 			+ '<div class="uf-ai-modes"' + ( presets.length ? '' : ' hidden' ) + '>' + radios + '</div>'
 			+ '<div class="uf-ai-byok" data-uf-ai-byok' + ( activeVal === 'byok' ? '' : ' hidden' ) + '>'
 			+ '<div class="uf-free-apis" role="group" aria-label="Free API quick-pick">'
 				+ '<span class="uf-free-apis-lbl">Free APIs:</span>'
 				+ FREE_API_PROFILES.map( function ( fp ) {
 					return '<button type="button" class="uf-free-chip' + ( fp.id === initTarget.id ? ' is-active' : '' ) + '" data-uf-free-api="' + esc( fp.id ) + '">' + esc( fp.label ) + '</button>';
+				} ).join( '' )
+			+ '</div>'
+			+ '<div class="uf-free-apis uf-paid-apis" role="group" aria-label="Paid API quick-pick">'
+				+ '<span class="uf-free-apis-lbl">Paid APIs:</span>'
+				+ PAID_API_PROFILES.map( function ( pp ) {
+					return '<button type="button" class="uf-free-chip uf-paid-chip' + ( pp.id === initTarget.id ? ' is-active' : '' ) + '" data-uf-paid-api="' + esc( pp.id ) + '">' + esc( pp.label ) + '</button>';
 				} ).join( '' )
 			+ '</div>'
 			+ '<div class="uf-gemini-guide" data-uf-gemini-guide' + ( prov === 'gemini' ? '' : ' hidden' ) + '>'
@@ -222,8 +233,9 @@
 				keyLinkEl.href = tgt.keyUrl;
 				keyLinkEl.textContent = tgt.keyLabel;
 			}
-			host.querySelectorAll( '[data-uf-free-api]' ).forEach( function ( chip ) {
-				chip.classList.toggle( 'is-active', chip.getAttribute( 'data-uf-free-api' ) === tgt.id );
+			( host.querySelectorAll ? host.querySelectorAll( '[data-uf-free-api], [data-uf-paid-api]' ) : [] ).forEach( function ( chip ) {
+				var cid = chip.getAttribute( 'data-uf-free-api' ) || chip.getAttribute( 'data-uf-paid-api' );
+				if ( chip.classList ) chip.classList.toggle( 'is-active', cid === tgt.id );
 			} );
 		}
 
@@ -317,16 +329,34 @@
 			} );
 		}
 
-		host.querySelectorAll( '[data-uf-free-api]' ).forEach( function ( chip ) {
+		function applyApiProfile( prof ) {
+			if ( ! prof ) return;
+			provEl.value = prof.provider;
+			urlEl.value = prof.base_url;
+			syncProviderUI( prof.provider );
+			populateModels( prof.models, prof.models[ 0 ] );
+			if ( keyLinkEl ) {
+				keyLinkEl.href = prof.keyUrl;
+				keyLinkEl.textContent = prof.keyLabel;
+			}
+			( host.querySelectorAll ? host.querySelectorAll( '[data-uf-free-api], [data-uf-paid-api]' ) : [] ).forEach( function ( chip ) {
+				var cid = chip.getAttribute( 'data-uf-free-api' ) || chip.getAttribute( 'data-uf-paid-api' );
+				if ( chip.classList ) chip.classList.toggle( 'is-active', cid === prof.id );
+			} );
+			msgEl.textContent = prof.label + ' selected — click "' + prof.keyLabel + '" to grab a key.';
+		}
+
+		( host.querySelectorAll ? host.querySelectorAll( '[data-uf-free-api]' ) : [] ).forEach( function ( chip ) {
 			chip.addEventListener( 'click', function () {
 				var id = chip.getAttribute( 'data-uf-free-api' );
-				var prof = FREE_API_PROFILES.find( function ( x ) { return x.id === id; } );
-				if ( ! prof ) return;
-				provEl.value = prof.provider;
-				urlEl.value = prof.base_url;
-				syncProviderUI( prof.provider );
-				populateModels( prof.models, prof.models[ 0 ] );
-				msgEl.textContent = prof.label + ' selected — click "' + prof.keyLabel + '" to grab a key.';
+				applyApiProfile( FREE_API_PROFILES.find( function ( x ) { return x.id === id; } ) );
+			} );
+		} );
+
+		( host.querySelectorAll ? host.querySelectorAll( '[data-uf-paid-api]' ) : [] ).forEach( function ( chip ) {
+			chip.addEventListener( 'click', function () {
+				var id = chip.getAttribute( 'data-uf-paid-api' );
+				applyApiProfile( PAID_API_PROFILES.find( function ( x ) { return x.id === id; } ) );
 			} );
 		} );
 
@@ -444,25 +474,118 @@
 	function wireChatImport( chatBox, projectId, getPrompt, onDone ) {
 		if ( ! chatBox ) return;
 		var copyBtn = chatBox.querySelector( '[data-uf-copy-prompt]' ),
+			dlBtn = chatBox.querySelector( '[data-uf-download-prompt]' ),
 			copyMsg = chatBox.querySelector( '[data-uf-copy-msg]' ),
 			jsonEl = chatBox.querySelector( '[data-uf-chat-json]' ),
+			statusEl = chatBox.querySelector( '[data-uf-json-status]' ),
+			pasteBtn = chatBox.querySelector( '[data-uf-paste-json]' ),
+			jsonFile = chatBox.querySelector( '[data-uf-json-file]' ),
 			importBtn = chatBox.querySelector( '[data-uf-import-json]' ),
 			chatErr = chatBox.querySelector( '[data-uf-chat-error]' );
-		if ( copyBtn ) {
-			copyBtn.addEventListener( 'click', function () {
-				var promptText = getPrompt ? ( getPrompt() || '' ) : ( C.chatPrompt || '' );
-				function okCopy() { if ( copyMsg ) copyMsg.textContent = projectId ? 'Project-aware prompt copied (includes real image & CSV names)! Attach your report in ChatGPT / Claude / Gemini and paste it.' : 'Prompt copied! Attach your report in ChatGPT / Claude / Gemini and paste it.'; }
-				function fallbackCopy() {
-					var ta = document.createElement( 'textarea' ); ta.value = promptText; document.body.appendChild( ta ); ta.select();
-					try { document.execCommand( 'copy' ); okCopy(); } catch {}
-					document.body.removeChild( ta );
+
+		function copyPrompt( onDoneCopy ) {
+			var promptText = getPrompt ? ( getPrompt() || '' ) : ( C.chatPrompt || '' );
+			function okCopy() {
+				if ( copyMsg ) copyMsg.textContent = projectId ? 'Project-aware prompt copied (includes real image & CSV names)! Attach your report in ChatGPT / Claude / Gemini and paste it.' : 'Prompt copied! Attach your report in ChatGPT / Claude / Gemini and paste it.';
+				if ( onDoneCopy ) onDoneCopy();
+			}
+			function fallbackCopy() {
+				var ta = document.createElement( 'textarea' ); ta.value = promptText; document.body.appendChild( ta ); ta.select();
+				try { document.execCommand( 'copy' ); okCopy(); } catch {}
+				document.body.removeChild( ta );
+			}
+			if ( navigator.clipboard && navigator.clipboard.writeText ) {
+				navigator.clipboard.writeText( promptText ).then( okCopy ).catch( fallbackCopy );
+			} else {
+				fallbackCopy();
+			}
+		}
+
+		function validateJsonPreview() {
+			if ( ! statusEl || ! jsonEl ) return;
+			var raw = jsonEl.value.trim();
+			statusEl.classList.remove( 'is-ok', 'is-bad' );
+			if ( ! raw ) {
+				statusEl.textContent = 'Waiting for JSON…';
+				return;
+			}
+			var cleaned = raw.replace( /^```(?:json)?\s*/i, '' ).replace( /\s*```$/i, '' ).trim();
+			var parsed = null;
+			try { parsed = JSON.parse( cleaned ); } catch {
+				var s = cleaned.indexOf( '{' ), e = cleaned.lastIndexOf( '}' );
+				if ( s !== -1 && e > s ) {
+					try { parsed = JSON.parse( cleaned.slice( s, e + 1 ) ); } catch {}
 				}
-				if ( navigator.clipboard && navigator.clipboard.writeText ) {
-					navigator.clipboard.writeText( promptText ).then( okCopy ).catch( fallbackCopy );
+			}
+			if ( parsed && typeof parsed === 'object' && ! Array.isArray( parsed ) ) {
+				var subs = Array.isArray( parsed.subsystems ) ? parsed.subsystems.length : 0;
+				var sims = Array.isArray( parsed.subsystems ) ? parsed.subsystems.filter( function ( x ) { return x && x.sim && x.sim.template; } ).length : 0;
+				statusEl.classList.add( 'is-ok' );
+				statusEl.textContent = '✓ Valid JSON · ' + subs + ' subsystem' + ( subs === 1 ? '' : 's' ) + ' · ' + sims + ' simulation' + ( sims === 1 ? '' : 's' );
+			} else {
+				statusEl.classList.add( 'is-bad' );
+				statusEl.textContent = 'Invalid JSON — make sure you copied the full { … } reply.';
+			}
+		}
+
+		if ( copyBtn ) {
+			copyBtn.addEventListener( 'click', function () { copyPrompt(); } );
+		}
+		if ( dlBtn ) {
+			dlBtn.addEventListener( 'click', function () {
+				var promptText = getPrompt ? ( getPrompt() || '' ) : ( C.chatPrompt || '' );
+				var fname = projectId ? ( 'unfold-project-' + projectId + '-prompt.txt' ) : 'unfold-prompt.txt';
+				var blob = new Blob( [ promptText ], { type: 'text/plain;charset=utf-8' } );
+				var url = URL.createObjectURL( blob );
+				var a = document.createElement( 'a' );
+				a.href = url;
+				a.download = fname;
+				document.body.appendChild( a );
+				a.click();
+				document.body.removeChild( a );
+				setTimeout( function () { URL.revokeObjectURL( url ); }, 1000 );
+				if ( copyMsg ) copyMsg.textContent = 'Downloaded ' + fname + ' — upload it with your report in ChatGPT / Claude / Gemini.';
+			} );
+		}
+		chatBox.querySelectorAll( '[data-uf-copy-open]' ).forEach( function ( btn ) {
+			btn.addEventListener( 'click', function () {
+				var url = btn.getAttribute( 'data-uf-copy-open' );
+				copyPrompt();
+				if ( url ) window.open( url, '_blank', 'noopener,noreferrer' );
+			} );
+		} );
+		if ( pasteBtn && jsonEl ) {
+			pasteBtn.addEventListener( 'click', function () {
+				if ( navigator.clipboard && navigator.clipboard.readText ) {
+					navigator.clipboard.readText().then( function ( txt ) {
+						if ( txt ) {
+							jsonEl.value = txt;
+							validateJsonPreview();
+							if ( chatErr ) chatErr.hidden = true;
+						}
+					} ).catch( function () {
+						if ( chatErr ) { chatErr.hidden = false; chatErr.textContent = 'Clipboard access was blocked by the browser — paste directly with Ctrl+V.'; }
+						jsonEl.focus();
+					} );
 				} else {
-					fallbackCopy();
+					jsonEl.focus();
 				}
 			} );
+		}
+		if ( jsonFile && jsonEl ) {
+			jsonFile.addEventListener( 'change', function () {
+				var f = jsonFile.files && jsonFile.files[ 0 ];
+				jsonFile.value = '';
+				if ( ! f ) return;
+				f.text().then( function ( txt ) {
+					jsonEl.value = txt;
+					validateJsonPreview();
+				} ).catch( function () {} );
+			} );
+		}
+		if ( jsonEl ) {
+			jsonEl.addEventListener( 'input', validateJsonPreview );
+			validateJsonPreview();
 		}
 		if ( importBtn && jsonEl ) {
 			var origLabel = importBtn.textContent;
@@ -484,11 +607,27 @@
 
 	var dash = document.getElementById( 'uf-upload' );
 	if ( dash ) {
+		var tabs = dash.querySelectorAll( '[data-uf-upload-tab]' );
+		var panels = dash.querySelectorAll( '[data-uf-upload-panel]' );
+		tabs.forEach( function ( tab ) {
+			tab.addEventListener( 'click', function () {
+				var target = tab.getAttribute( 'data-uf-upload-tab' );
+				tabs.forEach( function ( t ) {
+					var on = t.getAttribute( 'data-uf-upload-tab' ) === target;
+					t.classList.toggle( 'is-active', on );
+					t.setAttribute( 'aria-selected', on ? 'true' : 'false' );
+				} );
+				panels.forEach( function ( p ) {
+					p.hidden = p.getAttribute( 'data-uf-upload-panel' ) !== target;
+				} );
+			} );
+		} );
+
 		var ui = uploadUI( dash );
 		var dashAi = mountAi( dash.querySelector( '[data-uf-ai]' ) );
 		bindDrop( dash.querySelector( '[data-uf-drop]' ), function ( f ) {
 			if ( dashAi && ! dashAi.hasCredentials() ) {
-				ui.fail( new Error( 'Paste your Gemini API key above (use Get Free Gemini API Key ↗) before uploading.' ) );
+				ui.fail( new Error( 'Paste your API key above before uploading.' ) );
 				dashAi.focusKey();
 				return;
 			}
@@ -496,20 +635,18 @@
 		} );
 		var chatBox = dash.querySelector( '[data-uf-chat-import]' );
 		if ( chatBox ) {
-			var chatInput = chatBox.querySelector( '[data-uf-chat-drop] input[type=file]' ),
+			var chatDrop = chatBox.querySelector( '[data-uf-chat-drop]' ),
 				chatProg = chatBox.querySelector( '[data-uf-chat-progress]' ),
 				chatBar = chatProg ? chatProg.querySelector( '.uf-progress-bar span' ) : null,
 				chatProgTxt = chatBox.querySelector( '[data-uf-chat-progress-text]' ),
 				chatErrBox = chatBox.querySelector( '[data-uf-chat-error]' );
-			if ( chatInput && chatProg ) {
+			if ( chatDrop && chatProg ) {
 				var chatUi = {
-					start: function ( f ) { chatErrBox.hidden = true; chatProg.hidden = false; chatBar.style.width = '0%'; chatProgTxt.textContent = 'Uploading ' + f.name + ' (no API)…'; },
+					start: function ( f ) { chatErrBox.hidden = true; chatProg.hidden = false; chatDrop.classList.add( 'is-busy' ); chatBar.style.width = '0%'; chatProgTxt.textContent = 'Uploading ' + f.name + ' (no API)…'; },
 					progress: function ( p, t ) { chatBar.style.width = Math.round( p * 100 ) + '%'; chatProgTxt.textContent = t; },
-					fail: function ( e ) { chatProg.hidden = true; chatErrBox.hidden = false; chatErrBox.textContent = e.message; },
+					fail: function ( e ) { chatProg.hidden = true; chatDrop.classList.remove( 'is-busy' ); chatErrBox.hidden = false; chatErrBox.textContent = e.message; },
 				};
-				chatInput.addEventListener( 'change', function () {
-					if ( ! chatInput.files[ 0 ] ) return;
-					var f = chatInput.files[ 0 ]; chatInput.value = '';
+				bindDrop( chatDrop, function ( f ) {
 					upload( f, 0, chatUi, null, true ).then( function ( p ) {
 						location.href = C.workspace + ( C.workspace.indexOf( '?' ) === -1 ? '?' : '&' ) + 'project=' + p.id;
 					} ).catch( chatUi.fail );
@@ -613,16 +750,21 @@
 					+ '</select></label>';
 			}
 			var openByDefault = ! P.data;
+			var chatLinks = C.chatLinks || {};
 			var projChat = '<details class="uf-chat-import uf-chat-import--proj" data-uf-proj-chat' + ( openByDefault ? ' open' : '' ) + '>'
 				+ '<summary class="uf-chat-summary">' + ( openByDefault ? 'Step 2 &amp; 3: Copy Project Prompt &amp; Paste AI Chat JSON (Attaches uploaded images, CSVs &amp; simulations)' : 'Replace / Import via ChatGPT Plus / Claude Pro / Gemini JSON' ) + '</summary>'
 				+ '<div class="uf-chat-head" style="margin-top:10px">'
-					.concat( '<div><p class="uf-muted uf-chat-sub">Your uploaded ZIP files, PNG figures, CSV columns, and simulation rules are already embedded in this prompt. Copy it, attach your PDF report in ChatGPT / Claude / Gemini, and paste the JSON reply below.</p></div>' )
-					.concat( '<div class="uf-chat-links"><button type="button" class="uf-btn" data-uf-copy-prompt>Copy Project Prompt</button>' )
-					.concat( '<a class="uf-btn uf-btn--ghost" href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer">ChatGPT ↗</a>' )
-					.concat( '<a class="uf-btn uf-btn--ghost" href="https://claude.ai/" target="_blank" rel="noopener noreferrer">Claude ↗</a>' )
-					.concat( '<a class="uf-btn uf-btn--ghost" href="https://gemini.google.com/" target="_blank" rel="noopener noreferrer">Gemini ↗</a></div></div>' )
+					.concat( '<div><p class="uf-muted uf-chat-sub">Your uploaded ZIP files, PNG figures, CSV columns, and QCar 2 simulation templates are already embedded in this prompt. Copy &amp; open your AI chat, attach your PDF report, and paste the JSON reply below.</p></div>' )
+					.concat( '<div class="uf-chat-links"><button type="button" class="uf-btn" data-uf-copy-open="' + esc( chatLinks.chatgpt || 'https://chatgpt.com/' ) + '">Copy &amp; Open ChatGPT ↗</button>' )
+					.concat( '<button type="button" class="uf-btn" data-uf-copy-open="' + esc( chatLinks.claude || 'https://claude.ai/' ) + '">Copy &amp; Open Claude ↗</button>' )
+					.concat( '<button type="button" class="uf-btn" data-uf-copy-open="' + esc( chatLinks.gemini || 'https://gemini.google.com/' ) + '">Copy &amp; Open Gemini ↗</button>' )
+					.concat( '<button type="button" class="uf-btn uf-btn--ghost" data-uf-copy-prompt>Copy Prompt Only</button>' )
+					.concat( '<button type="button" class="uf-btn uf-btn--ghost" data-uf-download-prompt>Download Prompt (.txt)</button></div></div>' )
 				+ '<p class="uf-ai-msg" data-uf-copy-msg aria-live="polite"></p>'
-				+ '<label class="uf-field"><span>Paste the JSON reply from your AI chat</span><textarea class="uf-chat-json" data-uf-chat-json rows="5" placeholder="{ &quot;schema_version&quot;: &quot;0.2&quot;, ... }"></textarea></label>'
+				+ '<div class="uf-chat-json-head"><span class="uf-json-status" data-uf-json-status aria-live="polite">Waiting for JSON…</span>'
+					.concat( '<span class="uf-chat-links"><button type="button" class="uf-btn uf-btn--ghost uf-btn--sm" data-uf-paste-json>Paste from Clipboard</button>' )
+					.concat( '<label class="uf-btn uf-btn--ghost uf-btn--sm uf-chat-upload"><input type="file" accept=".json,application/json" data-uf-json-file class="screen-reader-text">Load .json file</label></span></div>' )
+				+ '<textarea class="uf-chat-json" data-uf-chat-json rows="5" aria-label="Paste JSON reply" placeholder="{ &quot;schema_version&quot;: &quot;0.2&quot;, ... }"></textarea>'
 				+ '<div class="uf-actions" style="margin-top:8px"><button type="button" class="uf-btn" data-uf-import-json>Import JSON &amp; Attach Files →</button></div>'
 				+ '<div class="uf-alert uf-alert--error" data-uf-chat-error role="alert" hidden></div>'
 				+ '</details>';

@@ -36,6 +36,76 @@
 		return ( V[ lo ] ?? 0 ) + a * ( ( V[ hi ] ?? 0 ) - ( V[ lo ] ?? 0 ) );
 	}
 	const toggle = ( el, on ) => el.setAttribute( 'aria-checked', on ? 'true' : 'false' );
+	// Deterministic pseudo-noise helper so template checks and charts stay reproducible.
+	const detNoise = ( seed, scale ) => Math.sin( seed * 12.9898 + 78.233 ) * scale;
+	function getRunStreams( ctx, maxT ) {
+		return ( ( ctx && ctx.streams ) || [] ).filter( s => s.role === 'run' && ! s.error ).map( ( s, i ) => {
+			const pair = cols( s );
+			if ( pair.length < 2 ) return null;
+			const [ T, Y ] = pair;
+			const pts = T.map( ( t, j ) => [ t, Y[ j ] ] ).filter( p => p[ 0 ] !== null && p[ 1 ] !== null && p[ 0 ] >= 0 && ( ! maxT || p[ 0 ] <= maxT ) );
+			return pts.length ? { label: s.label || 'Recorded run', t: pts.map( p => p[ 0 ] ), y: pts.map( p => p[ 1 ] ), pts, set: setOf( s ), color: RUN_COLORS[ i % RUN_COLORS.length ] } : null;
+		} ).filter( Boolean );
+	}
+	function checkAgainstRun( simT, simY, runs, tol, unit, unitScale, modelLabel ) {
+		if ( ! runs.length ) {
+			return { ok: true, text: 'Parameter-driven ' + modelLabel + ' (no recorded CSV run attached).' };
+		}
+		let worst = 0;
+		for ( const r of runs ) {
+			let se = 0, n = 0;
+			for ( let i = 0; i < simT.length; i++ ) {
+				const v = interp( r.t, r.y, simT[ i ] );
+				if ( Number.isFinite( v ) ) {
+					se += ( simY[ i ] - v ) ** 2;
+					n++;
+				}
+			}
+			if ( n ) worst = Math.max( worst, Math.sqrt( se / n ) );
+		}
+		return {
+			ok: worst <= tol,
+			text: 'Matches the recorded runs within ' + ( worst * unitScale ).toFixed( 0 ) + ' ' + unit + ' (limit ' + ( tol * unitScale ).toFixed( 0 ) + ' ' + unit + ').',
+		};
+	}
+	function drawSeriesPlot( c, h, xMax, xStep, series, lo, hi, yFmt, guides ) {
+		if ( ( c.clientWidth || 0 ) < 80 ) return;
+		const { g, w } = canvas( c, h ), L = 52, Rr = 12, T = 10, B = 22, W = Math.max( 1, w - L - Rr ), H = Math.max( 1, h - T - B );
+		const span = Math.max( 1e-6, hi - lo ), X = x => L + x / Math.max( 1e-6, xMax ) * W, Y = v => T + ( hi - v ) / span * H;
+		g.clearRect( 0, 0, w, h ); g.font = '11px Onest, sans-serif'; g.fillStyle = '#566270';
+		for ( let k = 0; k <= 4; k++ ) {
+			const v = lo + k * ( hi - lo ) / 4, yy = Math.round( Y( v ) ) + .5;
+			g.strokeStyle = '#E6EBEF'; g.lineWidth = 1; g.beginPath(); g.moveTo( L, yy ); g.lineTo( L + W, yy ); g.stroke();
+			g.textAlign = 'right'; g.textBaseline = 'middle'; g.fillText( yFmt( v ), L - 6, yy );
+		}
+		for ( let x = 0; x <= xMax + 1e-6; x += xStep ) {
+			g.textAlign = 'center'; g.textBaseline = 'top'; g.fillText( x.toFixed( xStep < 1 ? 1 : 0 ) + ' s', X( x ), T + H + 5 );
+		}
+		( guides || [] ).forEach( gd => {
+			if ( gd.band ) {
+				g.fillStyle = gd.color || 'rgba(11,138,122,.08)';
+				g.fillRect( X( gd.band[ 0 ] ), T, X( gd.band[ 1 ] ) - X( gd.band[ 0 ] ), H );
+				if ( gd.label ) { g.fillStyle = gd.textColor || '#566270'; g.textAlign = 'left'; g.textBaseline = 'top'; g.fillText( gd.label, X( gd.band[ 0 ] ) + 4, T + 2 ); }
+			}
+			if ( gd.y !== undefined ) {
+				g.strokeStyle = gd.color || '#9AA7B4'; g.lineWidth = 1.2; g.setLineDash( gd.dash || [ 4, 4 ] );
+				g.beginPath(); g.moveTo( L, Y( gd.y ) ); g.lineTo( L + W, Y( gd.y ) ); g.stroke(); g.setLineDash( [] );
+			}
+			if ( gd.x !== undefined ) {
+				g.strokeStyle = gd.color || '#0F1720'; g.lineWidth = 1.2; g.setLineDash( gd.dash || [ 3, 3 ] );
+				g.beginPath(); g.moveTo( X( gd.x ), T ); g.lineTo( X( gd.x ), T + H ); g.stroke(); g.setLineDash( [] );
+			}
+		} );
+		g.save(); g.beginPath(); g.rect( L, T, W, H ); g.clip();
+		series.forEach( s => {
+			g.strokeStyle = s.c; g.lineWidth = s.w || 2; g.setLineDash( s.d || [] );
+			g.beginPath();
+			s.p.forEach( ( pt, i ) => ( i ? g.lineTo( X( pt[ 0 ] ), Y( pt[ 1 ] ) ) : g.moveTo( X( pt[ 0 ] ), Y( pt[ 1 ] ) ) ) );
+			g.stroke();
+		} );
+		g.setLineDash( [] );
+		g.restore();
+	}
 	// Break it is shown publicly only when a template's replay matches the recorded data this closely.
 	const TOL_PATH = .03, TOL_SPEED = .05;
 	const RUN_COLORS = [ '#D9480F', '#5B5BD6', '#B54708', '#7A2E8E' ];
@@ -356,7 +426,621 @@
 		},
 	};
 
-	const REG = { path_follow: pathFollow, speed_loop: speedLoop };
+	/* ==================================================================
+	   lidar_aeb: 2D RPLiDAR obstacle detection and emergency braking on QCar 2.
+	   ================================================================== */
+	const lidarAeb = {
+		label: 'LiDAR braking',
+		defaults: { v_init: .6, d_obs: 1.5, d_stop: .45, a_brake: 1.2, latency: .08, noise: .02, duration: 5 },
+		model( ctx ) {
+			const C = Object.assign( {}, this.defaults, ctx && ctx.inputs ), DT = .02;
+			const runs = getRunStreams( ctx, C.duration );
+			function simulate( vInit, dStop, latency, noise, aBrake ) {
+				let d = Math.max( .2, C.d_obs ), v = Math.max( .05, vInit ), t = 0;
+				const steps = Math.round( C.duration / DT ), queue = [];
+				let brakeCmdT = null, stopT = null, crashed = false, crashT = null, minClear = d, falseStop = false;
+				const tArr = [], dArr = [], measArr = [], vArr = [];
+				for ( let s = 0; s <= steps; s++ ) {
+					t = s * DT;
+					const dMeas = Math.max( 0, d + detNoise( s + 1, noise ) );
+					const triggerDist = dStop + ( v * v ) / ( 2 * Math.max( .2, aBrake ) );
+					queue.push( { t, hit: dMeas <= triggerDist && v > .01 } );
+					while ( queue.length > 1 && t - queue[ 0 ].t >= latency ) queue.shift();
+					const delayedHit = ( t >= latency ) ? queue[ 0 ].hit : false;
+					if ( delayedHit && brakeCmdT === null ) {
+						brakeCmdT = t;
+						if ( d > triggerDist + .15 ) falseStop = true;
+					}
+					const braking = brakeCmdT !== null && t >= brakeCmdT;
+					if ( braking && v > 0 ) v = Math.max( 0, v - aBrake * DT );
+					d = Math.max( 0, d - v * DT );
+					if ( d <= .01 && v > .04 && ! crashed ) { crashed = true; crashT = t; v = 0; }
+					if ( v <= .005 && stopT === null && brakeCmdT !== null && ! crashed ) stopT = t;
+					minClear = Math.min( minClear, d );
+					if ( s % 2 === 0 ) { tArr.push( t ); dArr.push( d ); measArr.push( dMeas ); vArr.push( v ); }
+				}
+				return { t: tArr, d: dArr, meas: measArr, v: vArr, brakeCmdT, stopT, crashed, crashT, minClear, falseStop };
+			}
+			return { C, runs, simulate };
+		},
+		check( ctx ) {
+			const M = this.model( ctx ), C = M.C;
+			const base = M.simulate( C.v_init, C.d_stop, C.latency, C.noise, C.a_brake );
+			return checkAgainstRun( base.t, base.d, M.runs, .15, 'mm', 1000, 'QCar 2 LiDAR AEB model' );
+		},
+		mount( root, ctx ) {
+			try {
+				const M = this.model( ctx ), { C, runs, simulate } = M;
+				root.innerHTML = `
+				<div class="ufs">
+					<div class="ufs-ctrls">
+						<div class="ufs-ctl"><label for="lv"><span>Approach speed</span><output id="lvv"></output></label><input id="lv" type="range" min="0.2" max="1.4" step="0.05"></div>
+						<div class="ufs-ctl"><label for="lds"><span>Safe stop margin</span><output id="ldsv"></output></label><input id="lds" type="range" min="0.15" max="0.9" step="0.05"></div>
+						<div class="ufs-ctl"><label for="llat"><span>Scan + compute delay</span><output id="llatv"></output></label><input id="llat" type="range" min="0" max="0.5" step="0.02"></div>
+						<div class="ufs-ctl"><label for="lno"><span>LiDAR jitter</span><output id="lnov"></output></label><input id="lno" type="range" min="0" max="0.25" step="0.01"></div>
+						<div class="ufs-ctl"><label for="lab"><span>Brake decel</span><output id="labv"></output></label><input id="lab" type="range" min="0.4" max="2.5" step="0.1"></div>
+						<div class="ufs-presets" id="lp">
+							<button type="button" data-p="orig">Project baseline</button><button type="button" data-p="fast">Too fast</button>
+							<button type="button" data-p="lag">High latency</button><button type="button" data-p="noisy">Noisy scan</button>
+						</div>
+					</div>
+					<div class="ufs-view">
+						<div class="ufs-verdict" id="lvbox" aria-live="polite"><b id="lvn"></b><span id="lv1"></span></div>
+						<div class="ufs-cv"><canvas class="ufs-plot" id="lstrip" role="img" aria-label="QCar 2 top-down braking distance to obstacle"></canvas></div>
+						<div class="ufs-cv"><div class="ufs-cvh"><h4>Obstacle clearance</h4><div class="ufs-legend"><span><i style="color:#0B8A7A"></i>True gap</span><span><i class="d" style="color:#7C3AED"></i>LiDAR reading</span>
+							${ runs.map( ( r, i ) => `<label><input type="checkbox" data-run="${ i }" checked> <i class="d" style="color:${ r.color }"></i>${ esc( r.label ) }</label>` ).join( '' ) }</div></div>
+							<canvas class="ufs-plot" id="lchart" role="img" aria-label="Clearance distance over time"></canvas></div>
+						<details class="ufs-real"><summary>How real is this?</summary><p>Models QCar 2 RPLiDAR range reading with latency and longitudinal braking kinematics against a stationary obstacle at ${ C.d_obs.toFixed( 2 ) } m.</p></details>
+					</div>
+				</div>`;
+				const $ = id => root.querySelector( '#' + id );
+				const ORIG = { v: C.v_init, dStop: C.d_stop, latency: C.latency, noise: C.noise, aBrake: C.a_brake }, st = Object.assign( {}, ORIG );
+				let sim = null, alive = true;
+				function compute() {
+					sim = simulate( st.v, st.dStop, st.latency, st.noise, st.aBrake );
+					const el = $( 'lvbox' ); el.classList.remove( 'is-bad', 'is-good' );
+					if ( sim.crashed ) { el.classList.add( 'is-bad' ); $( 'lvn' ).innerHTML = 'Hit<small>@ ' + sim.crashT.toFixed( 2 ) + ' s</small>'; $( 'lv1' ).textContent = 'Braking started too late for the current speed & delay.'; }
+					else if ( sim.minClear < Math.max( .12, st.dStop * .55 ) ) { el.classList.add( 'is-bad' ); $( 'lvn' ).innerHTML = ( sim.minClear * 100 ).toFixed( 0 ) + '<small>cm gap</small>'; $( 'lv1' ).textContent = 'Near miss — margin violated.'; }
+					else { el.classList.add( 'is-good' ); $( 'lvn' ).innerHTML = ( sim.minClear * 100 ).toFixed( 0 ) + '<small>cm clear</small>'; $( 'lv1' ).textContent = sim.falseStop ? 'Stopped early from noisy LiDAR spike.' : ( 'Stopped cleanly at ' + ( sim.stopT ? sim.stopT.toFixed( 2 ) : '–' ) + ' s.' ); }
+					draw();
+				}
+				function sync() {
+					$( 'lv' ).value = st.v; $( 'lds' ).value = st.dStop; $( 'llat' ).value = st.latency; $( 'lno' ).value = st.noise; $( 'lab' ).value = st.aBrake;
+					$( 'lvv' ).textContent = st.v.toFixed( 2 ) + ' m/s'; $( 'ldsv' ).textContent = st.dStop.toFixed( 2 ) + ' m';
+					$( 'llatv' ).textContent = Math.round( st.latency * 1000 ) + ' ms'; $( 'lnov' ).textContent = Math.round( st.noise * 100 ) + ' cm';
+					$( 'labv' ).textContent = st.aBrake.toFixed( 1 ) + ' m/s²';
+					compute();
+				}
+				function preset( n ) {
+					const m = { orig: ORIG, fast: { v: 1.25, dStop: C.d_stop, latency: C.latency, noise: C.noise, aBrake: 1.0 }, lag: { v: C.v_init, dStop: C.d_stop, latency: .42, noise: .03, aBrake: C.a_brake }, noisy: { v: C.v_init, dStop: C.d_stop, latency: C.latency, noise: .22, aBrake: C.a_brake } };
+					Object.assign( st, m[ n ] ); root.querySelectorAll( '#lp button' ).forEach( b => b.classList.toggle( 'is-on', b.dataset.p === n ) ); sync();
+				}
+				const clr = () => root.querySelectorAll( '#lp button' ).forEach( b => b.classList.remove( 'is-on' ) );
+				[ [ 'lv', 'v' ], [ 'lds', 'dStop' ], [ 'llat', 'latency' ], [ 'lno', 'noise' ], [ 'lab', 'aBrake' ] ].forEach( ( [ id, k ] ) => $( id ).addEventListener( 'input', e => { st[ k ] = +e.target.value; clr(); sync(); } ) );
+				root.querySelectorAll( '#lp button' ).forEach( b => b.addEventListener( 'click', () => preset( b.dataset.p ) ) );
+				root.querySelectorAll( '[data-run]' ).forEach( cb => cb.addEventListener( 'change', draw ) );
+				function draw() {
+					if ( ! alive || ! sim ) return;
+					const sc = $( 'lstrip' ), sw = sc.clientWidth || 0;
+					if ( sw > 60 ) {
+						const { g, w } = canvas( sc, 96 ), L = 24, Rr = 28, span = Math.max( .5, C.d_obs + .3 ), X = d => L + ( span - d ) / span * ( w - L - Rr );
+						g.clearRect( 0, 0, w, 96 );
+						g.fillStyle = '#EDF1F4'; g.fillRect( L, 24, w - L - Rr, 42 );
+						g.strokeStyle = '#9AA7B4'; g.setLineDash( [ 4, 4 ] ); g.beginPath(); g.moveTo( X( st.dStop ), 18 ); g.lineTo( X( st.dStop ), 74 ); g.stroke(); g.setLineDash( [] );
+						g.fillStyle = '#566270'; g.font = '11px Onest, sans-serif'; g.textAlign = 'center'; g.fillText( 'Stop line', X( st.dStop ), 14 );
+						const obsX = X( 0 ); g.fillStyle = '#B42318'; g.fillRect( obsX - 6, 26, 12, 38 ); g.fillText( 'Obstacle', obsX - 10, 82 );
+						const carFront = sim.d[ sim.d.length - 1 ], cx = X( carFront );
+						g.fillStyle = sim.crashed ? '#B42318' : '#0F1720'; g.fillRect( cx - 34, 33, 34, 24 );
+						g.fillStyle = '#12B39C'; g.fillRect( cx - 7, 36, 5, 18 );
+						g.fillStyle = '#0B8A7A'; g.textAlign = 'left'; g.fillText( 'Final gap: ' + ( carFront * 100 ).toFixed( 0 ) + ' cm', L, 82 );
+					}
+					const ser = [ { p: sim.t.map( ( t, i ) => [ t, sim.meas[ i ] ] ), c: '#7C3AED', w: 1.3, d: [ 3, 3 ] }, { p: sim.t.map( ( t, i ) => [ t, sim.d[ i ] ] ), c: '#0B8A7A', w: 2.5 } ];
+					root.querySelectorAll( '[data-run]' ).forEach( cb => { if ( cb.checked ) { const r = runs[ +cb.dataset.run ]; ser.push( { p: r.pts, c: r.color, w: 1.5, d: [ 5, 4 ] } ); } } );
+					drawSeriesPlot( $( 'lchart' ), 205, C.duration, 1, ser, 0, Math.max( C.d_obs * 1.15, 1 ), v => v.toFixed( 2 ) + ' m', [ { y: st.dStop, color: '#D9480F' } ] );
+				}
+				preset( 'orig' );
+				const ro = new ResizeObserver( () => draw() ); ro.observe( root );
+				return () => { alive = false; ro.disconnect(); };
+			} catch {
+				root.innerHTML = '<p class="ufs-note">Could not render simulation.</p>';
+				return () => {};
+			}
+		},
+	};
+
+	/* ==================================================================
+	   vision_gate: Camera confidence + temporal voting for signs/lights/YOLO.
+	   ================================================================== */
+	const visionGate = {
+		label: 'Camera perception',
+		defaults: { conf_thresh: .65, confirm_frames: 3, fps: 15, blur: .15, true_conf: .85, false_rate: .08, v_car: .5, duration: 6 },
+		model( ctx ) {
+			const C = Object.assign( {}, this.defaults, ctx && ctx.inputs );
+			const runs = getRunStreams( ctx, C.duration );
+			function simulate( thresh, confirmN, blur, fps ) {
+				const fRate = Math.max( 2, Math.round( fps ) ), dt = 1 / fRate, steps = Math.round( C.duration * fRate );
+				const tArr = [], cArr = [];
+				let streak = 0, trigT = null, falseAlarms = 0;
+				const enterT = 1.5;
+				for ( let s = 0; s <= steps; s++ ) {
+					const t = s * dt;
+					const inView = t >= enterT && t <= 4.8;
+					const base = inView ? ( C.true_conf - blur * .48 ) : ( .18 + C.false_rate * .45 );
+					const spike = ! inView && C.false_rate > .04 && ( s % Math.max( 3, Math.round( 1 / Math.max( .05, C.false_rate ) ) ) === 2 ) ? ( .38 + C.false_rate * .8 ) : 0;
+					const c = Math.max( 0, Math.min( .99, base + spike + detNoise( s * 3 + 7, .06 + blur * .1 ) ) );
+					if ( c >= thresh ) streak++; else streak = 0;
+					if ( streak >= confirmN ) {
+						if ( ! inView ) falseAlarms++;
+						else if ( trigT === null ) trigT = t;
+					}
+					tArr.push( t ); cArr.push( c );
+				}
+				const latMs = trigT === null ? null : Math.max( 0, ( trigT - enterT ) * 1000 );
+				const travelCm = latMs === null ? null : C.v_car * ( latMs / 1000 ) * 100;
+				return { t: tArr, c: cArr, enterT, trigT, latMs, travelCm, falseAlarms };
+			}
+			return { C, runs, simulate };
+		},
+		check( ctx ) {
+			const M = this.model( ctx ), C = M.C;
+			const base = M.simulate( C.conf_thresh, C.confirm_frames, C.blur, C.fps );
+			return checkAgainstRun( base.t, base.c, M.runs, .15, '%', 100, 'QCar 2 perception gate model' );
+		},
+		mount( root, ctx ) {
+			try {
+				const M = this.model( ctx ), { C, runs, simulate } = M;
+				root.innerHTML = `
+				<div class="ufs">
+					<div class="ufs-ctrls">
+						<div class="ufs-ctl"><label for="vth"><span>Confidence threshold</span><output id="vthv"></output></label><input id="vth" type="range" min="0.25" max="0.95" step="0.02"></div>
+						<div class="ufs-ctl"><label for="vfr"><span>Confirm frames (vote)</span><output id="vfrv"></output></label><input id="vfr" type="range" min="1" max="10" step="1"></div>
+						<div class="ufs-ctl"><label for="vbl"><span>Motion blur / low light</span><output id="vblv"></output></label><input id="vbl" type="range" min="0" max="0.6" step="0.02"></div>
+						<div class="ufs-ctl"><label for="vfps"><span>Camera FPS</span><output id="vfpsv"></output></label><input id="vfps" type="range" min="5" max="30" step="1"></div>
+						<div class="ufs-presets" id="vp">
+							<button type="button" data-p="orig">Project tuning</button><button type="button" data-p="strict">Strict lock</button>
+							<button type="button" data-p="novote">1-frame (glare)</button><button type="button" data-p="blurry">Heavy blur</button>
+						</div>
+					</div>
+					<div class="ufs-view">
+						<div class="ufs-verdict" id="vvbox" aria-live="polite"><b id="vvn"></b><span id="vv1"></span></div>
+						<div class="ufs-cv"><div class="ufs-cvh"><h4>Detector confidence &amp; voting gate</h4><div class="ufs-legend"><span><i style="color:#0B8A7A"></i>Frame score</span><span><i class="d" style="color:#D9480F"></i>Threshold</span>
+							${ runs.map( ( r, i ) => `<label><input type="checkbox" data-run="${ i }" checked> <i class="d" style="color:${ r.color }"></i>${ esc( r.label ) }</label>` ).join( '' ) }</div></div>
+							<canvas class="ufs-plot" id="vchart" role="img" aria-label="Detection confidence over time"></canvas></div>
+						<details class="ufs-real"><summary>How real is this?</summary><p>Simulates frame-by-frame confidence around a sign/signal entering view at t = 1.5 s, requiring consecutive frames above threshold before triggering action.</p></details>
+					</div>
+				</div>`;
+				const $ = id => root.querySelector( '#' + id );
+				const ORIG = { thresh: C.conf_thresh, frames: Math.round( C.confirm_frames ), blur: C.blur, fps: Math.round( C.fps ) }, st = Object.assign( {}, ORIG );
+				let sim = null, alive = true;
+				function compute() {
+					sim = simulate( st.thresh, st.frames, st.blur, st.fps );
+					const el = $( 'vvbox' ); el.classList.remove( 'is-bad', 'is-good' );
+					if ( sim.falseAlarms > 0 ) { el.classList.add( 'is-bad' ); $( 'vvn' ).innerHTML = sim.falseAlarms + '<small>false trigger' + ( sim.falseAlarms > 1 ? 's' : '' ) + '</small>'; $( 'vv1' ).textContent = 'Too few vote frames or threshold too low before target entered view.'; }
+					else if ( sim.latMs === null ) { el.classList.add( 'is-bad' ); $( 'vvn' ).innerHTML = 'Missed<small>target</small>'; $( 'vv1' ).textContent = 'Confidence never stayed above threshold for ' + st.frames + ' frames.'; }
+					else {
+						if ( sim.latMs <= 350 ) el.classList.add( 'is-good' );
+						$( 'vvn' ).innerHTML = Math.round( sim.latMs ) + '<small>ms delay</small>';
+						$( 'vv1' ).textContent = 'Confirmed after ' + st.frames + ' frames (' + sim.travelCm.toFixed( 0 ) + ' cm driven while confirming).';
+					}
+					draw();
+				}
+				function sync() {
+					$( 'vth' ).value = st.thresh; $( 'vfr' ).value = st.frames; $( 'vbl' ).value = st.blur; $( 'vfps' ).value = st.fps;
+					$( 'vthv' ).textContent = Math.round( st.thresh * 100 ) + '%'; $( 'vfrv' ).textContent = st.frames + ' frames';
+					$( 'vblv' ).textContent = Math.round( st.blur * 100 ) + '%'; $( 'vfpsv' ).textContent = st.fps + ' Hz';
+					compute();
+				}
+				function preset( n ) {
+					const m = { orig: ORIG, strict: { thresh: .78, frames: 6, blur: C.blur, fps: ORIG.fps }, novote: { thresh: .45, frames: 1, blur: .08, fps: ORIG.fps }, blurry: { thresh: C.conf_thresh, frames: ORIG.frames, blur: .55, fps: 10 } };
+					Object.assign( st, m[ n ] ); root.querySelectorAll( '#vp button' ).forEach( b => b.classList.toggle( 'is-on', b.dataset.p === n ) ); sync();
+				}
+				const clr = () => root.querySelectorAll( '#vp button' ).forEach( b => b.classList.remove( 'is-on' ) );
+				[ [ 'vth', 'thresh' ], [ 'vfr', 'frames' ], [ 'vbl', 'blur' ], [ 'vfps', 'fps' ] ].forEach( ( [ id, k ] ) => $( id ).addEventListener( 'input', e => { st[ k ] = +e.target.value; clr(); sync(); } ) );
+				root.querySelectorAll( '#vp button' ).forEach( b => b.addEventListener( 'click', () => preset( b.dataset.p ) ) );
+				root.querySelectorAll( '[data-run]' ).forEach( cb => cb.addEventListener( 'change', draw ) );
+				function draw() {
+					if ( ! alive || ! sim ) return;
+					const ser = [ { p: sim.t.map( ( t, i ) => [ t, sim.c[ i ] ] ), c: '#0B8A7A', w: 2.3 } ];
+					root.querySelectorAll( '[data-run]' ).forEach( cb => { if ( cb.checked ) { const r = runs[ +cb.dataset.run ]; ser.push( { p: r.pts, c: r.color, w: 1.4, d: [ 5, 4 ] } ); } } );
+					const guides = [ { band: [ sim.enterT, 4.8 ], color: 'rgba(11,138,122,.08)', label: 'target in view', textColor: '#067647' }, { y: st.thresh, color: '#D9480F' } ];
+					if ( sim.trigT !== null ) guides.push( { x: sim.trigT, color: '#0F1720' } );
+					drawSeriesPlot( $( 'vchart' ), 225, C.duration, 1, ser, 0, 1.02, v => Math.round( v * 100 ) + '%', guides );
+				}
+				preset( 'orig' );
+				const ro = new ResizeObserver( () => draw() ); ro.observe( root );
+				return () => { alive = false; ro.disconnect(); };
+			} catch {
+				root.innerHTML = '<p class="ufs-note">Could not render simulation.</p>';
+				return () => {};
+			}
+		},
+	};
+
+	/* ==================================================================
+	   lane_keep: Camera vision lane keeping along an S-curve track.
+	   ================================================================== */
+	const laneKeep = {
+		label: 'Lane keeping',
+		defaults: { lookahead: .45, k_lat: 1.4, lane_width: .36, v_ref: .5, occlusion: .1, cam_bias: 0, wheelbase: .256, duration: 10 },
+		model( ctx ) {
+			const C = Object.assign( {}, this.defaults, ctx && ctx.inputs ), DT = .02;
+			const runs = getRunStreams( ctx, C.duration );
+			const laneY = x => .32 * Math.sin( x * .9 );
+			function simulate( look, kLat, occl, bias ) {
+				let x = 0, y = 0, th = Math.atan( .32 * .9 ), lastDelta = 0, failT = null;
+				const tArr = [], eArr = [], carPts = [], lanePts = [], steps = Math.round( C.duration / DT );
+				for ( let s = 0; s <= steps; s++ ) {
+					const t = s * DT;
+					const trueE = y - laneY( x );
+					const dropped = occl > 0 && ( ( s % 25 ) / 25 ) < occl;
+					if ( ! dropped ) {
+						const tx = x + look * Math.cos( th );
+						const ty = laneY( tx ) + bias;
+						const desired = Math.atan2( ty - y, Math.max( .05, tx - x ) );
+						lastDelta = Math.max( -.52, Math.min( .52, kLat * ( desired - th ) ) );
+					}
+					if ( failT === null && Math.abs( trueE ) > C.lane_width * .5 ) failT = t;
+					x += C.v_ref * Math.cos( th ) * DT;
+					y += C.v_ref * Math.sin( th ) * DT;
+					th += C.v_ref / Math.max( .1, C.wheelbase ) * Math.tan( lastDelta ) * DT;
+					if ( s % 2 === 0 ) { tArr.push( t ); eArr.push( trueE ); carPts.push( [ x, y ] ); lanePts.push( [ x, laneY( x ) ] ); }
+				}
+				const rms = Math.sqrt( eArr.reduce( ( a, e ) => a + e * e, 0 ) / Math.max( 1, eArr.length ) );
+				return { t: tArr, e: eArr, carPts, lanePts, rms, failT };
+			}
+			return { C, runs, simulate };
+		},
+		check( ctx ) {
+			const M = this.model( ctx ), C = M.C;
+			const base = M.simulate( C.lookahead, C.k_lat, C.occlusion, C.cam_bias );
+			return checkAgainstRun( base.t, base.e, M.runs, .06, 'mm', 1000, 'QCar 2 lane-keeping model' );
+		},
+		mount( root, ctx ) {
+			try {
+				const M = this.model( ctx ), { C, runs, simulate } = M;
+				root.innerHTML = `
+				<div class="ufs">
+					<div class="ufs-ctrls">
+						<div class="ufs-ctl"><label for="lkl"><span>Lookahead distance</span><output id="lklv"></output></label><input id="lkl" type="range" min="0.15" max="1.0" step="0.05"></div>
+						<div class="ufs-ctl"><label for="lkg"><span>Lateral gain</span><output id="lkgv"></output></label><input id="lkg" type="range" min="0.4" max="3.0" step="0.1"></div>
+						<div class="ufs-ctl"><label for="lko"><span>Dashed / occluded lane</span><output id="lkov"></output></label><input id="lko" type="range" min="0" max="0.85" step="0.05"></div>
+						<div class="ufs-ctl"><label for="lkb"><span>Camera mount offset</span><output id="lkbv"></output></label><input id="lkb" type="range" min="-0.12" max="0.12" step="0.01"></div>
+						<div class="ufs-presets" id="lkp">
+							<button type="button" data-p="orig">Baseline</button><button type="button" data-p="short">Short lookahead</button>
+							<button type="button" data-p="occluded">75% occluded</button><button type="button" data-p="crooked">Offset camera</button>
+						</div>
+					</div>
+					<div class="ufs-view">
+						<div class="ufs-verdict" id="lkvbox" aria-live="polite"><b id="lkvn"></b><span id="lkv1"></span></div>
+						<div class="ufs-cv"><canvas class="ufs-plot" id="lkmap" role="img" aria-label="S-curve lane and car trajectory"></canvas></div>
+						<div class="ufs-cv"><div class="ufs-cvh"><h4>Lane center error</h4><div class="ufs-legend"><span><i style="color:#0B8A7A"></i>Simulated</span>
+							${ runs.map( ( r, i ) => `<label><input type="checkbox" data-run="${ i }" checked> <i class="d" style="color:${ r.color }"></i>${ esc( r.label ) }</label>` ).join( '' ) }</div></div>
+							<canvas class="ufs-plot" id="lkchart" role="img" aria-label="Lateral lane error over time"></canvas></div>
+						<details class="ufs-real"><summary>How real is this?</summary><p>Models pure-pursuit / centroid lane keeping on QCar 2 holding steering across missing lane segments within a ${( C.lane_width * 100 ).toFixed( 0 )} cm wide lane.</p></details>
+					</div>
+				</div>`;
+				const $ = id => root.querySelector( '#' + id );
+				const ORIG = { look: C.lookahead, kLat: C.k_lat, occl: C.occlusion, bias: C.cam_bias }, st = Object.assign( {}, ORIG );
+				let sim = null, alive = true;
+				function compute() {
+					sim = simulate( st.look, st.kLat, st.occl, st.bias );
+					const el = $( 'lkvbox' ); el.classList.remove( 'is-bad', 'is-good' );
+					if ( sim.failT !== null ) { el.classList.add( 'is-bad' ); $( 'lkvn' ).innerHTML = 'Left lane<small>@ ' + sim.failT.toFixed( 1 ) + ' s</small>'; $( 'lkv1' ).textContent = 'Exited the ' + ( C.lane_width * 100 ).toFixed( 0 ) + ' cm lane corridor.'; }
+					else { el.classList.add( 'is-good' ); $( 'lkvn' ).innerHTML = ( sim.rms * 1000 ).toFixed( 1 ) + '<small>mm RMS</small>'; $( 'lkv1' ).textContent = 'Stayed inside the lane for all ' + C.duration + ' s.'; }
+					draw();
+				}
+				function sync() {
+					$( 'lkl' ).value = st.look; $( 'lkg' ).value = st.kLat; $( 'lko' ).value = st.occl; $( 'lkb' ).value = st.bias;
+					$( 'lklv' ).textContent = st.look.toFixed( 2 ) + ' m'; $( 'lkgv' ).textContent = st.kLat.toFixed( 1 );
+					$( 'lkov' ).textContent = Math.round( st.occl * 100 ) + '%'; $( 'lkbv' ).textContent = Math.round( st.bias * 100 ) + ' cm';
+					compute();
+				}
+				function preset( n ) {
+					const m = { orig: ORIG, short: { look: .18, kLat: 2.6, occl: 0, bias: 0 }, occluded: { look: C.lookahead, kLat: C.k_lat, occl: .75, bias: 0 }, crooked: { look: C.lookahead, kLat: C.k_lat, occl: .1, bias: .1 } };
+					Object.assign( st, m[ n ] ); root.querySelectorAll( '#lkp button' ).forEach( b => b.classList.toggle( 'is-on', b.dataset.p === n ) ); sync();
+				}
+				const clr = () => root.querySelectorAll( '#lkp button' ).forEach( b => b.classList.remove( 'is-on' ) );
+				[ [ 'lkl', 'look' ], [ 'lkg', 'kLat' ], [ 'lko', 'occl' ], [ 'lkb', 'bias' ] ].forEach( ( [ id, k ] ) => $( id ).addEventListener( 'input', e => { st[ k ] = +e.target.value; clr(); sync(); } ) );
+				root.querySelectorAll( '#lkp button' ).forEach( b => b.addEventListener( 'click', () => preset( b.dataset.p ) ) );
+				root.querySelectorAll( '[data-run]' ).forEach( cb => cb.addEventListener( 'change', draw ) );
+				function draw() {
+					if ( ! alive || ! sim ) return;
+					const mc = $( 'lkmap' );
+					if ( ( mc.clientWidth || 0 ) > 60 ) {
+						const { g, w } = canvas( mc, 165 ), pad = 20, maxX = Math.max( 1, sim.lanePts[ sim.lanePts.length - 1 ][ 0 ] );
+						const X = x => pad + x / maxX * ( w - 2 * pad ), Y = y => 82 - y * 130;
+						g.clearRect( 0, 0, w, 165 ); g.lineJoin = 'round';
+						g.strokeStyle = '#E6EBEF'; g.lineWidth = Math.max( 14, C.lane_width * 130 ); g.beginPath();
+						sim.lanePts.forEach( ( p, i ) => ( i ? g.lineTo( X( p[ 0 ] ), Y( p[ 1 ] ) ) : g.moveTo( X( p[ 0 ] ), Y( p[ 1 ] ) ) ) ); g.stroke();
+						g.strokeStyle = '#9AA7B4'; g.lineWidth = 1; g.setLineDash( [ 4, 4 ] ); g.stroke(); g.setLineDash( [] );
+						g.strokeStyle = sim.failT !== null ? '#B42318' : '#0B8A7A'; g.lineWidth = 2.6; g.beginPath();
+						sim.carPts.forEach( ( p, i ) => ( i ? g.lineTo( X( p[ 0 ] ), Y( p[ 1 ] ) ) : g.moveTo( X( p[ 0 ] ), Y( p[ 1 ] ) ) ) ); g.stroke();
+					}
+					const lim = C.lane_width * .5;
+					const ser = [ { p: sim.t.map( ( t, i ) => [ t, sim.e[ i ] ] ), c: '#0B8A7A', w: 2.3 } ];
+					root.querySelectorAll( '[data-run]' ).forEach( cb => { if ( cb.checked ) { const r = runs[ +cb.dataset.run ]; ser.push( { p: r.pts, c: r.color, w: 1.4, d: [ 5, 4 ] } ); } } );
+					drawSeriesPlot( $( 'lkchart' ), 185, C.duration, 2, ser, -lim * 1.25, lim * 1.25, v => Math.round( v * 1000 ) + ' mm', [ { y: lim, color: '#D9480F' }, { y: -lim, color: '#D9480F' } ] );
+				}
+				preset( 'orig' );
+				const ro = new ResizeObserver( () => draw() ); ro.observe( root );
+				return () => { alive = false; ro.disconnect(); };
+			} catch {
+				root.innerHTML = '<p class="ufs-note">Could not render simulation.</p>';
+				return () => {};
+			}
+		},
+	};
+
+	/* ==================================================================
+	   localization_ekf: Odometry + IMU + LiDAR scan EKF drift model.
+	   ================================================================== */
+	const localizationEkf = {
+		label: 'Localization & drift',
+		defaults: { wheel_slip: .04, imu_bias: .015, scan_rate: 5, scan_drop: 0, r_meas: .04, v_ref: .5, duration: 20 },
+		model( ctx ) {
+			const C = Object.assign( {}, this.defaults, ctx && ctx.inputs ), DT = .05;
+			const runs = getRunStreams( ctx, C.duration );
+			const routeS = ( ( ctx && ctx.streams ) || [] ).find( s => s.role === 'route' && ! s.error );
+			const rc = routeS ? cols( routeS ) : [];
+			const route = rc.length >= 2 ? rc[ 0 ].map( ( x, i ) => [ x, rc[ 1 ][ i ] ] ).filter( p => p[ 0 ] !== null && p[ 1 ] !== null ) : null;
+			function truthAt( t ) {
+				if ( route && route.length >= 2 ) {
+					const idx = Math.min( route.length - 1, Math.floor( t / Math.max( .1, C.duration ) * ( route.length - 1 ) ) );
+					return route[ idx ];
+				}
+				const a = t * .32;
+				return [ 1.4 * Math.cos( a ), .9 * Math.sin( a ) ];
+			}
+			function simulate( slip, bias, drop, rMeas ) {
+				const steps = Math.round( C.duration / DT );
+				let p0 = truthAt( 0 ), p1 = truthAt( DT ), ex = p0[ 0 ], ey = p0[ 1 ], eth = Math.atan2( p1[ 1 ] - p0[ 1 ], p1[ 0 ] - p0[ 0 ] );
+				const tArr = [], errArr = [], tPts = [], ePts = [];
+				let se = 0, maxE = 0;
+				const scanEvery = Math.max( 1, Math.round( ( 1 / Math.max( .5, C.scan_rate ) ) / DT ) );
+				for ( let s = 0; s <= steps; s++ ) {
+					const t = s * DT, tr = truthAt( t ), nxt = truthAt( t + DT );
+					const vx = ( nxt[ 0 ] - tr[ 0 ] ) / DT, vy = ( nxt[ 1 ] - tr[ 1 ] ) / DT;
+					const trueV = Math.hypot( vx, vy ), trueW = Math.atan2( Math.sin( Math.atan2( vy, vx ) - eth ), Math.cos( Math.atan2( vy, vx ) - eth ) ) / DT * .15;
+					ex += trueV * ( 1 - slip ) * Math.cos( eth ) * DT;
+					ey += trueV * ( 1 - slip ) * Math.sin( eth ) * DT;
+					eth += ( trueW + bias ) * DT;
+					const hasScan = ( s % scanEvery === 0 ) && ( ( ( s / scanEvery ) % 10 ) / 10 >= drop );
+					if ( hasScan && rMeas < .5 ) {
+						const k = .45 / ( 1 + rMeas * 8 );
+						ex += k * ( tr[ 0 ] + detNoise( s + 3, rMeas ) - ex );
+						ey += k * ( tr[ 1 ] + detNoise( s + 9, rMeas ) - ey );
+						const thT = Math.atan2( nxt[ 1 ] - tr[ 1 ], nxt[ 0 ] - tr[ 0 ] );
+						eth += k * Math.atan2( Math.sin( thT - eth ), Math.cos( thT - eth ) );
+					}
+					const err = Math.hypot( tr[ 0 ] - ex, tr[ 1 ] - ey );
+					se += err * err; maxE = Math.max( maxE, err );
+					if ( s % 2 === 0 ) { tArr.push( t ); errArr.push( err ); tPts.push( tr ); ePts.push( [ ex, ey ] ); }
+				}
+				return { t: tArr, err: errArr, tPts, ePts, rms: Math.sqrt( se / ( steps + 1 ) ), maxE };
+			}
+			return { C, runs, simulate };
+		},
+		check( ctx ) {
+			const M = this.model( ctx ), C = M.C;
+			const base = M.simulate( C.wheel_slip, C.imu_bias, C.scan_drop, C.r_meas );
+			return checkAgainstRun( base.t, base.err, M.runs, .1, 'mm', 1000, 'QCar 2 EKF localization model' );
+		},
+		mount( root, ctx ) {
+			try {
+				const M = this.model( ctx ), { C, runs, simulate } = M;
+				root.innerHTML = `
+				<div class="ufs">
+					<div class="ufs-ctrls">
+						<div class="ufs-ctl"><label for="esl"><span>Wheel slip</span><output id="eslv"></output></label><input id="esl" type="range" min="0" max="0.35" step="0.01"></div>
+						<div class="ufs-ctl"><label for="ebi"><span>IMU gyro drift</span><output id="ebiv"></output></label><input id="ebi" type="range" min="0" max="0.2" step="0.005"></div>
+						<div class="ufs-ctl"><label for="edr"><span>LiDAR scan dropout</span><output id="edrv"></output></label><input id="edr" type="range" min="0" max="1" step="0.1"></div>
+						<div class="ufs-ctl"><label for="ern"><span>Scan noise R</span><output id="ernv"></output></label><input id="ern" type="range" min="0.01" max="0.25" step="0.01"></div>
+						<div class="ufs-presets" id="ep">
+							<button type="button" data-p="orig">Fused EKF</button><button type="button" data-p="odom_only">No LiDAR (dead-reckon)</button>
+							<button type="button" data-p="slip">Wet floor slip</button><button type="button" data-p="gyro">Uncalibrated IMU</button>
+						</div>
+					</div>
+					<div class="ufs-view">
+						<div class="ufs-verdict" id="evbox" aria-live="polite"><b id="evn"></b><span id="ev1"></span></div>
+						<div class="ufs-cv"><canvas class="ufs-plot" id="emap" role="img" aria-label="True path vs EKF estimated path"></canvas></div>
+						<div class="ufs-cv"><div class="ufs-cvh"><h4>Position drift</h4><div class="ufs-legend"><span><i style="color:#0B8A7A"></i>Estimated error</span>
+							${ runs.map( ( r, i ) => `<label><input type="checkbox" data-run="${ i }" checked> <i class="d" style="color:${ r.color }"></i>${ esc( r.label ) }</label>` ).join( '' ) }</div></div>
+							<canvas class="ufs-plot" id="echart" role="img" aria-label="Localization error over time"></canvas></div>
+						<details class="ufs-real"><summary>How real is this?</summary><p>Fuses wheel odometry and IMU prediction with periodic scan corrections along the project route (or default QCar 2 oval track).</p></details>
+					</div>
+				</div>`;
+				const $ = id => root.querySelector( '#' + id );
+				const ORIG = { slip: C.wheel_slip, bias: C.imu_bias, drop: C.scan_drop, rMeas: C.r_meas }, st = Object.assign( {}, ORIG );
+				let sim = null, alive = true;
+				function compute() {
+					sim = simulate( st.slip, st.bias, st.drop, st.rMeas );
+					const el = $( 'evbox' ); el.classList.remove( 'is-bad', 'is-good' );
+					if ( sim.maxE > .25 ) { el.classList.add( 'is-bad' ); $( 'evn' ).innerHTML = ( sim.maxE * 100 ).toFixed( 0 ) + '<small>cm peak drift</small>'; $( 'ev1' ).textContent = st.drop >= .9 ? 'Odometry-only drifts without scan updates.' : 'High drift — recalibrate IMU or reduce slip.'; }
+					else { el.classList.add( 'is-good' ); $( 'evn' ).innerHTML = ( sim.rms * 1000 ).toFixed( 0 ) + '<small>mm RMS</small>'; $( 'ev1' ).textContent = 'Filter stays locked onto the track.'; }
+					draw();
+				}
+				function sync() {
+					$( 'esl' ).value = st.slip; $( 'ebi' ).value = st.bias; $( 'edr' ).value = st.drop; $( 'ern' ).value = st.rMeas;
+					$( 'eslv' ).textContent = Math.round( st.slip * 100 ) + '%'; $( 'ebiv' ).textContent = st.bias.toFixed( 3 ) + ' rad/s';
+					$( 'edrv' ).textContent = Math.round( st.drop * 100 ) + '%'; $( 'ernv' ).textContent = Math.round( st.rMeas * 100 ) + ' cm';
+					compute();
+				}
+				function preset( n ) {
+					const m = { orig: ORIG, odom_only: { slip: C.wheel_slip, bias: .04, drop: 1, rMeas: C.r_meas }, slip: { slip: .25, bias: C.imu_bias, drop: .3, rMeas: C.r_meas }, gyro: { slip: C.wheel_slip, bias: .15, drop: .2, rMeas: C.r_meas } };
+					Object.assign( st, m[ n ] ); root.querySelectorAll( '#ep button' ).forEach( b => b.classList.toggle( 'is-on', b.dataset.p === n ) ); sync();
+				}
+				const clr = () => root.querySelectorAll( '#ep button' ).forEach( b => b.classList.remove( 'is-on' ) );
+				[ [ 'esl', 'slip' ], [ 'ebi', 'bias' ], [ 'edr', 'drop' ], [ 'ern', 'rMeas' ] ].forEach( ( [ id, k ] ) => $( id ).addEventListener( 'input', e => { st[ k ] = +e.target.value; clr(); sync(); } ) );
+				root.querySelectorAll( '#ep button' ).forEach( b => b.addEventListener( 'click', () => preset( b.dataset.p ) ) );
+				root.querySelectorAll( '[data-run]' ).forEach( cb => cb.addEventListener( 'change', draw ) );
+				function draw() {
+					if ( ! alive || ! sim ) return;
+					const mc = $( 'emap' );
+					if ( ( mc.clientWidth || 0 ) > 60 ) {
+						const all = sim.tPts.concat( sim.ePts ), bb = [ Infinity, Infinity, -Infinity, -Infinity ];
+						all.forEach( p => { bb[ 0 ] = Math.min( bb[ 0 ], p[ 0 ] ); bb[ 1 ] = Math.min( bb[ 1 ], p[ 1 ] ); bb[ 2 ] = Math.max( bb[ 2 ], p[ 0 ] ); bb[ 3 ] = Math.max( bb[ 3 ], p[ 1 ] ); } );
+						const { g, w } = canvas( mc, 200 ), pad = 18, sc = Math.min( ( w - 2 * pad ) / Math.max( .2, bb[ 2 ] - bb[ 0 ] ), ( 200 - 2 * pad ) / Math.max( .2, bb[ 3 ] - bb[ 1 ] ) );
+						const ox = ( w - sc * ( bb[ 2 ] - bb[ 0 ] ) ) / 2, oy = ( 200 - sc * ( bb[ 3 ] - bb[ 1 ] ) ) / 2;
+						const X = x => ox + ( x - bb[ 0 ] ) * sc, Y = y => 200 - ( oy + ( y - bb[ 1 ] ) * sc );
+						g.clearRect( 0, 0, w, 200 ); g.strokeStyle = '#9AA7B4'; g.lineWidth = 1.6; g.setLineDash( [ 4, 4 ] );
+						g.beginPath(); sim.tPts.forEach( ( p, i ) => ( i ? g.lineTo( X( p[ 0 ] ), Y( p[ 1 ] ) ) : g.moveTo( X( p[ 0 ] ), Y( p[ 1 ] ) ) ) ); g.stroke(); g.setLineDash( [] );
+						g.strokeStyle = sim.maxE > .25 ? '#B42318' : '#0B8A7A'; g.lineWidth = 2.4;
+						g.beginPath(); sim.ePts.forEach( ( p, i ) => ( i ? g.lineTo( X( p[ 0 ] ), Y( p[ 1 ] ) ) : g.moveTo( X( p[ 0 ] ), Y( p[ 1 ] ) ) ) ); g.stroke();
+					}
+					const ser = [ { p: sim.t.map( ( t, i ) => [ t, sim.err[ i ] ] ), c: '#0B8A7A', w: 2.3 } ];
+					root.querySelectorAll( '[data-run]' ).forEach( cb => { if ( cb.checked ) { const r = runs[ +cb.dataset.run ]; ser.push( { p: r.pts, c: r.color, w: 1.4, d: [ 5, 4 ] } ); } } );
+					drawSeriesPlot( $( 'echart' ), 185, C.duration, 4, ser, 0, Math.max( .3, sim.maxE * 1.15 ), v => Math.round( v * 100 ) + ' cm', [ { y: .25, color: '#D9480F' } ] );
+				}
+				preset( 'orig' );
+				const ro = new ResizeObserver( () => draw() ); ro.observe( root );
+				return () => { alive = false; ro.disconnect(); };
+			} catch {
+				root.innerHTML = '<p class="ufs-note">Could not render simulation.</p>';
+				return () => {};
+			}
+		},
+	};
+
+	/* ==================================================================
+	   mission_fsm: Intersection / traffic rules finite-state machine.
+	   ================================================================== */
+	const missionFsm = {
+		label: 'Intersection & rules',
+		defaults: { v_approach: .55, d_stop_line: 2.0, stop_hold: 3.0, signal_delay: .15, a_brake: 1.2, red_duration: 4.0, duration: 10 },
+		model( ctx ) {
+			const C = Object.assign( {}, this.defaults, ctx && ctx.inputs ), DT = .02;
+			const runs = getRunStreams( ctx, C.duration );
+			function simulate( vApp, holdReq, sigDelay, aBrake ) {
+				let x = 0, v = Math.max( .05, vApp ), state = 'CRUISE', holdTimer = 0, cleared = false, crossedStop = false;
+				let overshoot = 0, minHoldDone = 0, violated = false, firstBrakeT = null;
+				const tArr = [], vArr = [], stTimeline = [], steps = Math.round( C.duration / DT );
+				for ( let s = 0; s <= steps; s++ ) {
+					const t = s * DT, rem = C.d_stop_line - x, stopDist = ( v * v ) / ( 2 * Math.max( .2, aBrake ) ) + v * sigDelay + .06;
+					if ( ! cleared ) {
+						if ( state === 'CRUISE' && rem <= Math.max( .5, stopDist + .25 ) ) state = 'APPROACH';
+						if ( ( state === 'APPROACH' || state === 'CRUISE' ) && rem <= stopDist ) { state = 'BRAKE'; if ( firstBrakeT === null ) firstBrakeT = t; }
+						if ( state === 'BRAKE' ) {
+							if ( t - ( firstBrakeT ?? t ) >= sigDelay ) v = Math.max( 0, v - aBrake * DT );
+							if ( v <= .01 ) { v = 0; state = 'STOP_HOLD'; }
+						} else if ( state === 'STOP_HOLD' ) {
+							holdTimer += DT;
+							minHoldDone = holdTimer;
+							if ( holdTimer >= holdReq && t >= C.red_duration ) { state = 'CLEAR'; cleared = true; }
+						}
+					} else {
+						v = Math.min( vApp, v + .9 * DT );
+					}
+					x += v * DT;
+					if ( x > C.d_stop_line && ! crossedStop ) {
+						crossedStop = true;
+						if ( ! cleared && ( state !== 'STOP_HOLD' || holdTimer < holdReq ) ) overshoot = Math.max( overshoot, x - C.d_stop_line );
+						if ( t < C.red_duration ) violated = true;
+					}
+					if ( ! cleared && x > C.d_stop_line ) overshoot = Math.max( overshoot, x - C.d_stop_line );
+					if ( s % 2 === 0 ) { tArr.push( t ); vArr.push( v ); stTimeline.push( state ); }
+				}
+				return { t: tArr, v: vArr, states: stTimeline, overshoot, minHoldDone, violated, cleared };
+			}
+			return { C, runs, simulate };
+		},
+		check( ctx ) {
+			const M = this.model( ctx ), C = M.C;
+			const base = M.simulate( C.v_approach, C.stop_hold, C.signal_delay, C.a_brake );
+			return checkAgainstRun( base.t, base.v, M.runs, .15, 'mm/s', 1000, 'QCar 2 intersection FSM model' );
+		},
+		mount( root, ctx ) {
+			try {
+				const M = this.model( ctx ), { C, runs, simulate } = M;
+				const ST_COL = { CRUISE: '#0B8A7A', APPROACH: '#1570EF', BRAKE: '#D97706', STOP_HOLD: '#7C3AED', CLEAR: '#067647' };
+				root.innerHTML = `
+				<div class="ufs">
+					<div class="ufs-ctrls">
+						<div class="ufs-ctl"><label for="fv"><span>Approach speed</span><output id="fvv"></output></label><input id="fv" type="range" min="0.2" max="1.2" step="0.05"></div>
+						<div class="ufs-ctl"><label for="fhold"><span>Stop-sign hold time</span><output id="fholdv"></output></label><input id="fhold" type="range" min="0" max="5.0" step="0.2"></div>
+						<div class="ufs-ctl"><label for="fdel"><span>Sign/light delay</span><output id="fdelv"></output></label><input id="fdel" type="range" min="0" max="0.8" step="0.05"></div>
+						<div class="ufs-ctl"><label for="fab"><span>Brake decel</span><output id="fabv"></output></label><input id="fab" type="range" min="0.5" max="2.5" step="0.1"></div>
+						<div class="ufs-presets" id="fp">
+							<button type="button" data-p="orig">Compliant stop</button><button type="button" data-p="rolling">Rolling stop</button>
+							<button type="button" data-p="late">Late sign read</button><button type="button" data-p="fast">Speeding</button>
+						</div>
+					</div>
+					<div class="ufs-view">
+						<div class="ufs-verdict" id="fvbox" aria-live="polite"><b id="fvn"></b><span id="fv1"></span></div>
+						<div class="ufs-cv"><canvas class="ufs-plot" id="fstates" role="img" aria-label="Intersection state machine timeline"></canvas></div>
+						<div class="ufs-cv"><div class="ufs-cvh"><h4>Intersection speed profile</h4><div class="ufs-legend"><span><i style="color:#0B8A7A"></i>Simulated</span>
+							${ runs.map( ( r, i ) => `<label><input type="checkbox" data-run="${ i }" checked> <i class="d" style="color:${ r.color }"></i>${ esc( r.label ) }</label>` ).join( '' ) }</div></div>
+							<canvas class="ufs-plot" id="fchart" role="img" aria-label="Vehicle speed through intersection"></canvas></div>
+						<details class="ufs-real"><summary>How real is this?</summary><p>Models QCar 2 finite-state intersection handling approaching a stop line at ${ C.d_stop_line.toFixed( 1 ) } m with a ${ C.red_duration.toFixed( 1 ) } s signal hold window.</p></details>
+					</div>
+				</div>`;
+				const $ = id => root.querySelector( '#' + id );
+				const ORIG = { v: C.v_approach, hold: C.stop_hold, delay: C.signal_delay, aBrake: C.a_brake }, st = Object.assign( {}, ORIG );
+				let sim = null, alive = true;
+				function compute() {
+					sim = simulate( st.v, st.hold, st.delay, st.aBrake );
+					const el = $( 'fvbox' ); el.classList.remove( 'is-bad', 'is-good' );
+					if ( sim.overshoot > .05 || sim.violated ) {
+						el.classList.add( 'is-bad' );
+						$( 'fvn' ).innerHTML = sim.overshoot > .05 ? '+' + ( sim.overshoot * 100 ).toFixed( 0 ) + '<small>cm past line</small>' : 'Violation<small>red/roll</small>';
+						$( 'fv1' ).textContent = sim.violated ? 'Entered intersection before signal cleared.' : 'Overshot stop line due to speed or delay.';
+					} else if ( sim.minHoldDone < 2.8 ) {
+						el.classList.add( 'is-bad' );
+						$( 'fvn' ).innerHTML = sim.minHoldDone.toFixed( 1 ) + '<small>s held</small>';
+						$( 'fv1' ).textContent = 'Rolling stop — full 3.0 s stop-sign wait required.';
+					} else {
+						el.classList.add( 'is-good' );
+						$( 'fvn' ).innerHTML = sim.minHoldDone.toFixed( 1 ) + '<small>s hold · OK</small>';
+						$( 'fv1' ).textContent = 'Stopped before line, held wait window, and cleared safely.';
+					}
+					draw();
+				}
+				function sync() {
+					$( 'fv' ).value = st.v; $( 'fhold' ).value = st.hold; $( 'fdel' ).value = st.delay; $( 'fab' ).value = st.aBrake;
+					$( 'fvv' ).textContent = st.v.toFixed( 2 ) + ' m/s'; $( 'fholdv' ).textContent = st.hold.toFixed( 1 ) + ' s';
+					$( 'fdelv' ).textContent = Math.round( st.delay * 1000 ) + ' ms'; $( 'fabv' ).textContent = st.aBrake.toFixed( 1 ) + ' m/s²';
+					compute();
+				}
+				function preset( n ) {
+					const m = { orig: ORIG, rolling: { v: C.v_approach, hold: 1.0, delay: C.signal_delay, aBrake: C.a_brake }, late: { v: C.v_approach, hold: C.stop_hold, delay: .65, aBrake: C.a_brake }, fast: { v: 1.15, hold: C.stop_hold, delay: .2, aBrake: .9 } };
+					Object.assign( st, m[ n ] ); root.querySelectorAll( '#fp button' ).forEach( b => b.classList.toggle( 'is-on', b.dataset.p === n ) ); sync();
+				}
+				const clr = () => root.querySelectorAll( '#fp button' ).forEach( b => b.classList.remove( 'is-on' ) );
+				[ [ 'fv', 'v' ], [ 'fhold', 'hold' ], [ 'fdel', 'delay' ], [ 'fab', 'aBrake' ] ].forEach( ( [ id, k ] ) => $( id ).addEventListener( 'input', e => { st[ k ] = +e.target.value; clr(); sync(); } ) );
+				root.querySelectorAll( '#fp button' ).forEach( b => b.addEventListener( 'click', () => preset( b.dataset.p ) ) );
+				root.querySelectorAll( '[data-run]' ).forEach( cb => cb.addEventListener( 'change', draw ) );
+				function draw() {
+					if ( ! alive || ! sim ) return;
+					const sc = $( 'fstates' );
+					if ( ( sc.clientWidth || 0 ) > 60 ) {
+						const { g, w } = canvas( sc, 64 ), L = 14, W = w - 2 * L, n = sim.states.length;
+						g.clearRect( 0, 0, w, 64 );
+						sim.states.forEach( ( nm, i ) => { g.fillStyle = ST_COL[ nm ] || '#9AA7B4'; g.fillRect( L + ( i / n ) * W, 14, W / n + 1, 22 ); } );
+						g.font = '11px Onest, sans-serif'; let lx = L;
+						Object.entries( ST_COL ).forEach( ( [ nm, col ] ) => { g.fillStyle = col; g.fillRect( lx, 46, 8, 8 ); g.fillStyle = '#566270'; g.textAlign = 'left'; g.fillText( nm, lx + 12, 54 ); lx += g.measureText( nm ).width + 24; } );
+					}
+					const ser = [ { p: sim.t.map( ( t, i ) => [ t, sim.v[ i ] ] ), c: '#0B8A7A', w: 2.3 } ];
+					root.querySelectorAll( '[data-run]' ).forEach( cb => { if ( cb.checked ) { const r = runs[ +cb.dataset.run ]; ser.push( { p: r.pts, c: r.color, w: 1.4, d: [ 5, 4 ] } ); } } );
+					drawSeriesPlot( $( 'fchart' ), 185, C.duration, 2, ser, 0, Math.max( .8, st.v * 1.25 ), v => v.toFixed( 2 ), [ { band: [ 0, C.red_duration ], color: 'rgba(180,35,24,.07)', label: 'red / hold window', textColor: '#B42318' } ] );
+				}
+				preset( 'orig' );
+				const ro = new ResizeObserver( () => draw() ); ro.observe( root );
+				return () => { alive = false; ro.disconnect(); };
+			} catch {
+				root.innerHTML = '<p class="ufs-note">Could not render simulation.</p>';
+				return () => {};
+			}
+		},
+	};
+
+	const REG = {
+		path_follow: pathFollow,
+		speed_loop: speedLoop,
+		lidar_aeb: lidarAeb,
+		vision_gate: visionGate,
+		lane_keep: laneKeep,
+		localization_ekf: localizationEkf,
+		mission_fsm: missionFsm,
+	};
 	window.UnfoldTemplates = {
 		has: id => !! REG[ id ],
 		label: id => REG[ id ] ? REG[ id ].label : '',

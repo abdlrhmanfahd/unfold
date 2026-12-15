@@ -1094,10 +1094,15 @@ Rules:
    - sensors[].type: "lidar" | "rgb_camera" | "depth_camera" | "imu" | "wheel_encoder" | "other"
    - subsystems[].category: "perception" | "localization" | "planning" | "control" | "task_allocation" | "fleet_coordination" | "communication" | "other"
    - subsystems[].on: array of "chassis" | "wheels" | "servo" | "motor" | "encoder" | "battery" | "board" | "imu" | "compute" | "lidar" | "depth" | "csi" | "lights" | "wifi"
-6. Interactive simulation field ("sim") on control/planning subsystems when matching CSV logs exist:
-   - "path_follow" template (lateral steering / Stanley / bias compensation): inputs must include k, v_soft, dmax, b, bhat, ref_off, corridor, duration, wheelbase, v_ref (each { "value": ..., "source_ref": ..., "status": "extracted" }); data rows use role "route" (columns ["x_m","y_m"] or route coords), optional "speed" (columns ["t","v_meas"]), and "run" trials (columns ["t","e_truth"] with "set": [{ "name": "b", "value": ... }, { "name": "bhat", "value": ... }]).
-   - "speed_loop" template (longitudinal PI / cruise control): inputs include v_ref, kp, ki, umax; data rows use role "run" (columns ["t","v_meas"]).
-   - Otherwise set "sim": null. Set "student_approved": false.
+6. Interactive simulation field ("sim") on QCar 2 subsystems when a matching template fits:
+   - "path_follow" (lateral steering / Stanley / bias compensation): inputs include k, v_soft, dmax, b, bhat, ref_off, corridor, duration, wheelbase, v_ref; data uses role "route" (["x_m","y_m"]), optional "speed" (["t","v_meas"]), and "run" (["t","e_truth"] with "set": [{ "name": "b", "value": ... }, { "name": "bhat", "value": ... }]).
+   - "speed_loop" (longitudinal PI / cruise control): inputs include v_ref, kp, ki, umax; data uses role "run" (["t","v_meas"]).
+   - "lidar_aeb" (LiDAR obstacle detection & emergency braking): inputs include v_init, d_obs, d_stop, a_brake, latency, noise; optional data role "run" (["t","dist"]).
+   - "vision_gate" (camera sign/traffic-light/YOLO perception + temporal voting): inputs include conf_thresh, confirm_frames, fps, blur, v_car; optional data role "run" (["t","conf"]).
+   - "lane_keep" (vision lane keeping / pure pursuit): inputs include lookahead, k_lat, lane_width, v_ref, occlusion, cam_bias; optional data role "run" (["t","e_lat"]).
+   - "localization_ekf" (odometry / IMU / LiDAR EKF drift): inputs include wheel_slip, imu_bias, scan_rate, scan_drop, r_meas; optional "route" and "run" (["t","err"]).
+   - "mission_fsm" (intersection / stop-sign / traffic-light FSM): inputs include v_approach, d_stop_line, stop_hold, signal_delay, a_brake, red_duration; optional data role "run" (["t","v"]).
+   - For parameters inside "sim.inputs": each item is { "name": "...", "value": { "value": ..., "source_ref": "p. 1", "status": "extracted" } }. Use type "data_backed" when matching CSV data rows are given, else "conceptual"; set "student_approved": false. Otherwise set "sim": null.
 7. Exact JSON structure:
 {
   "schema_version": "0.2",

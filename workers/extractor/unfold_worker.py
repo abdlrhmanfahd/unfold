@@ -115,6 +115,16 @@ role "run" (CSV with time and signed lateral error, one per recorded run, with a
 "Recorded: no fix" and set listing the inputs that run used, e.g. bhat = 0).
   * speed_loop (PI speed control with anti-windup). Inputs: v_ref, kp, ki, umax. Data: role "run" \
 (CSV with time and measured speed).
+  * lidar_aeb (2D RPLiDAR obstacle detection & emergency braking). Inputs: v_init, d_obs, d_stop, \
+a_brake, latency, noise. Optional data: role "run" (CSV with time and obstacle distance).
+  * vision_gate (Camera perception with confidence threshold & temporal frame voting). Inputs: \
+conf_thresh, confirm_frames, fps, blur, v_car. Optional data: role "run" (CSV with time and confidence).
+  * lane_keep (Vision pure-pursuit lane keeping). Inputs: lookahead, k_lat, lane_width, v_ref, \
+occlusion, cam_bias. Optional data: role "run" (CSV with time and lateral error).
+  * localization_ekf (Wheel odometry + IMU + LiDAR EKF pose drift). Inputs: wheel_slip, imu_bias, \
+scan_rate, scan_drop, r_meas. Optional data: role "route" and role "run" (CSV with time and error).
+  * mission_fsm (Intersection / stop-sign / traffic-light FSM). Inputs: v_approach, d_stop_line, \
+stop_hold, signal_delay, a_brake, red_duration. Optional data: role "run" (CSV with time and speed).
   Every input is a tracked value from the report, a config file or a log's metadata file, with its \
 source_ref; leave out inputs no file gives. data[].file is the exact path from the inventory and \
 columns are exact header names, time first. type is "data_backed" when at least one run is given, \

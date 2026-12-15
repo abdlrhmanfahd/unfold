@@ -22,6 +22,22 @@ class Unfold_Settings {
 		return $token;
 	}
 
+	/** Default and customizable Course AI Assistant URLs (Custom GPT / Claude Project / Gemini Gem). */
+	public static function chat_links() {
+		$defaults = array(
+			'chatgpt' => 'https://chatgpt.com/',
+			'claude'  => 'https://claude.ai/',
+			'gemini'  => 'https://gemini.google.com/',
+		);
+		$out = array();
+		foreach ( $defaults as $k => $fallback ) {
+			$raw       = trim( (string) get_option( 'unfold_chat_url_' . $k, '' ) );
+			$clean     = $raw ? esc_url_raw( $raw, array( 'https' ) ) : '';
+			$out[ $k ] = ( '' !== $clean && 0 === stripos( $clean, 'https://' ) ) ? $clean : $fallback;
+		}
+		return $out;
+	}
+
 	public static function worker_token_ok( $token ) {
 		$hash = get_option( 'unfold_worker_token_hash' );
 		return $hash && is_string( $token ) && strlen( $token ) > 20 && wp_check_password( $token, $hash );
@@ -131,6 +147,19 @@ class Unfold_Settings {
 									</p>
 								</div>
 							<?php endforeach; ?>
+						</td>
+					</tr>
+					<tr>
+						<th scope="row"><?php esc_html_e( 'Course AI Assistant links (optional)', 'unfold' ); ?></th>
+						<td>
+							<?php $chat_links = self::chat_links(); ?>
+							<p class="description unfold-mb-8"><?php esc_html_e( 'Optional Custom GPT, Claude Project, or Gemini Gem links used by the "Copy & Open" buttons in Student Workspace. Leave default or blank to open the standard chat site.', 'unfold' ); ?></p>
+							<p><label><?php esc_html_e( 'ChatGPT / Custom GPT URL', 'unfold' ); ?><br>
+								<input type="url" class="regular-text" name="unfold_chat_url_chatgpt" placeholder="https://chatgpt.com/" value="<?php echo esc_attr( 'https://chatgpt.com/' === $chat_links['chatgpt'] ? '' : $chat_links['chatgpt'] ); ?>"></label></p>
+							<p><label><?php esc_html_e( 'Claude Project URL', 'unfold' ); ?><br>
+								<input type="url" class="regular-text" name="unfold_chat_url_claude" placeholder="https://claude.ai/" value="<?php echo esc_attr( 'https://claude.ai/' === $chat_links['claude'] ? '' : $chat_links['claude'] ); ?>"></label></p>
+							<p><label><?php esc_html_e( 'Gemini Gem URL', 'unfold' ); ?><br>
+								<input type="url" class="regular-text" name="unfold_chat_url_gemini" placeholder="https://gemini.google.com/" value="<?php echo esc_attr( 'https://gemini.google.com/' === $chat_links['gemini'] ? '' : $chat_links['gemini'] ); ?>"></label></p>
 						</td>
 					</tr>
 					<tr>
@@ -247,6 +276,11 @@ class Unfold_Settings {
 			);
 		}
 		Unfold_AI::save_presets( $next_presets );
+		foreach ( array( 'chatgpt', 'claude', 'gemini' ) as $ck ) {
+			$raw_url = trim( sanitize_text_field( wp_unslash( $_POST[ 'unfold_chat_url_' . $ck ] ?? '' ) ) );
+			$clean   = '' !== $raw_url ? esc_url_raw( $raw_url, array( 'https' ) ) : '';
+			update_option( 'unfold_chat_url_' . $ck, ( '' !== $clean && 0 === stripos( $clean, 'https://' ) ) ? $clean : '' );
+		}
 		if ( ! empty( $_POST['unfold_rotate_token'] ) ) {
 			set_transient( 'unfold_new_token_' . get_current_user_id(), self::rotate_worker_token(), 300 );
 		}

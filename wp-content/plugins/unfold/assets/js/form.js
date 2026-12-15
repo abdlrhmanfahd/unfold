@@ -47,7 +47,7 @@
 		lidar: 'LiDAR', rgb_camera: 'RGB camera', depth_camera: 'Depth camera', imu: 'IMU', wheel_encoder: 'Wheel encoder',
 		perception: 'Perception', localization: 'Localization', planning: 'Planning', control: 'Control', task_allocation: 'Task allocation',
 		chassis: 'Chassis', wheels: 'Wheels', servo: 'Steering servo', motor: 'Drive motor', encoder: 'Encoder', battery: 'Battery', board: 'Main board', compute: 'Computer', depth: 'Depth camera', csi: '360° cameras', lights: 'Lights', wifi: 'Wi-Fi',
-		path_follow: 'Path following', speed_loop: 'Speed control', conceptual: 'Conceptual', data_backed: 'Data-backed', route: 'Route', speed: 'Measured speed', run: 'Recorded run',
+		path_follow: 'Path following', speed_loop: 'Speed control', lidar_aeb: 'LiDAR braking', vision_gate: 'Camera perception', lane_keep: 'Lane keeping', localization_ekf: 'Localization & drift', mission_fsm: 'Intersection & rules', conceptual: 'Conceptual', data_backed: 'Data-backed', route: 'Route', speed: 'Measured speed', run: 'Recorded run',
 		fleet_coordination: 'Fleet coordination', communication: 'Communication', csv: 'CSV', mat: 'MAT', bag: 'ROS bag', json: 'JSON', mp4: 'MP4',
 	};
 	var HIDDEN = { schema_version: 1, review: 1 };

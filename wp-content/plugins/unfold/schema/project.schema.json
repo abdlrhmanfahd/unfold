@@ -453,6 +453,11 @@
                 "enum": [
                   "path_follow",
                   "speed_loop",
+                  "lidar_aeb",
+                  "vision_gate",
+                  "lane_keep",
+                  "localization_ekf",
+                  "mission_fsm",
                   null
                 ],
                 "description": "Unfold simulation template that models this part. null = none fits."
