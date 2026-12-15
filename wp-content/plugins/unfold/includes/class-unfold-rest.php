@@ -41,6 +41,7 @@ class Unfold_Rest {
 		register_rest_route( self::NS, '/uploads/(?P<uid>[a-f0-9]{32})/complete', array( 'methods' => 'POST', 'callback' => array( __CLASS__, 'upload_complete' ), 'permission_callback' => $member ) );
 
 		// Projects.
+		register_rest_route( self::NS, '/projects/import-json', array( 'methods' => 'POST', 'callback' => array( __CLASS__, 'project_import_json' ), 'permission_callback' => $member ) );
 		register_rest_route( self::NS, '/projects/(?P<id>\d+)', array( 'methods' => 'GET', 'callback' => array( __CLASS__, 'project_get' ), 'permission_callback' => $member, 'args' => $id_arg ) );
 		register_rest_route( self::NS, '/projects/(?P<id>\d+)/data', array( 'methods' => 'PUT', 'callback' => array( __CLASS__, 'project_save' ), 'permission_callback' => $member, 'args' => $id_arg ) );
 		register_rest_route( self::NS, '/projects/(?P<id>\d+)/submit', array( 'methods' => 'POST', 'callback' => array( __CLASS__, 'project_submit' ), 'permission_callback' => $member, 'args' => $id_arg ) );
@@ -177,6 +178,14 @@ class Unfold_Rest {
 			Unfold_Workflow::launch_extractor( $id );
 		}
 		return $err ?: self::project_payload( $id );
+	}
+
+	public static function project_import_json( WP_REST_Request $r ) {
+		$body = $r->get_json_params();
+		$raw  = is_array( $body ) ? (string) ( $body['json'] ?? '' ) : (string) ( $r['json'] ?? '' );
+		$pid  = is_array( $body ) ? absint( $body['project'] ?? 0 ) : absint( $r['project'] ?? 0 );
+		$id   = Unfold_Workflow::import_chat_json( $raw, $pid );
+		return is_wp_error( $id ) ? $id : self::project_payload( $id );
 	}
 
 	public static function project_save( WP_REST_Request $r ) {

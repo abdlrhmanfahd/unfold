@@ -151,12 +151,13 @@ class Unfold_Portals {
 		wp_enqueue_style( 'unfold-portal' );
 		wp_enqueue_style( 'unfold-katex' );
 		$config = array(
-			'rest'      => esc_url_raw( rest_url( Unfold_Rest::NS ) ),
-			'nonce'     => wp_create_nonce( 'wp_rest' ),
-			'workspace' => self::url( 'workspace' ),
-			'schema'    => Unfold_Validator::schema(),
-			'maxZip'    => Unfold_Workflow::MAX_ZIP_BYTES,
-			'ai'        => array(
+			'rest'       => esc_url_raw( rest_url( Unfold_Rest::NS ) ),
+			'nonce'      => wp_create_nonce( 'wp_rest' ),
+			'workspace'  => self::url( 'workspace' ),
+			'schema'     => Unfold_Validator::schema(),
+			'maxZip'     => Unfold_Workflow::MAX_ZIP_BYTES,
+			'chatPrompt' => Unfold_Workflow::chat_extraction_prompt(),
+			'ai'         => array(
 				'presets'  => Unfold_AI::public_presets(),
 				'user'     => Unfold_AI::get_user_config( get_current_user_id() ),
 				'defaults' => Unfold_AI::DEFAULT_MODELS,
@@ -213,12 +214,31 @@ class Unfold_Portals {
 
 		$body = '<section class="uf-upload" id="uf-upload" aria-labelledby="uf-upload-h">'
 			. '<h2 id="uf-upload-h" class="uf-h2">' . esc_html__( 'Upload a project', 'unfold' ) . '</h2>'
-			. '<p class="uf-muted">' . esc_html__( 'Put the report (PDF or Word), code, data logs (CSV), figures and videos into one ZIP file. Unfold reads the report, breaks the project into parts and fills in a form for you to check.', 'unfold' ) . '</p>'
+			. '<p class="uf-muted">' . esc_html__( 'Upload just your project report (PDF or Word) for clean, fast extraction — or a project ZIP with CSVs and code. Have ChatGPT Plus, Claude Pro, or Gemini? Use the subscription import box below with zero API key needed.', 'unfold' ) . '</p>'
 			. '<div class="uf-ai-box" data-uf-ai></div>'
-			. '<label class="uf-drop" data-uf-drop><input type="file" accept=".zip,application/zip" class="screen-reader-text">'
-			. '<span class="uf-drop-icon" aria-hidden="true">⤒</span><strong>' . esc_html__( 'Drop the project ZIP here', 'unfold' ) . '</strong><span>' . esc_html__( 'or click to choose a file · up to 1 GB', 'unfold' ) . '</span></label>'
+			. '<label class="uf-drop" data-uf-drop><input type="file" accept=".pdf,.docx,.zip,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/zip" class="screen-reader-text">'
+			. '<span class="uf-drop-icon" aria-hidden="true">⤒</span><strong>' . esc_html__( 'Drop your Report (PDF / Word) or ZIP here', 'unfold' ) . '</strong><span>' . esc_html__( 'PDF, DOCX, or ZIP · up to 1 GB', 'unfold' ) . '</span></label>'
 			. '<div class="uf-progress" data-uf-progress hidden><div class="uf-progress-bar"><span></span></div><p data-uf-progress-text></p></div>'
 			. '<div class="uf-alert uf-alert--error" data-uf-upload-error role="alert" hidden></div>'
+			. '<div class="uf-chat-import" data-uf-chat-import>'
+				. '<div class="uf-chat-head">'
+					. '<div><p class="uf-ai-title">' . esc_html__( 'Use My AI Subscription (No API Key Needed)', 'unfold' ) . '</p>'
+					. '<p class="uf-muted uf-chat-sub">' . esc_html__( 'Already subscribed to ChatGPT Plus, Claude Pro, or Gemini? Copy our prompt, attach your report in your AI chat, and paste the JSON result here.', 'unfold' ) . '</p></div>'
+					. '<div class="uf-chat-links">'
+						. '<button type="button" class="uf-btn" data-uf-copy-prompt>' . esc_html__( 'Copy Unfold Prompt', 'unfold' ) . '</button>'
+						. '<a class="uf-btn uf-btn--ghost" href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer">ChatGPT ↗</a>'
+						. '<a class="uf-btn uf-btn--ghost" href="https://claude.ai/" target="_blank" rel="noopener noreferrer">Claude ↗</a>'
+						. '<a class="uf-btn uf-btn--ghost" href="https://gemini.google.com/" target="_blank" rel="noopener noreferrer">Gemini ↗</a>'
+					. '</div>'
+				. '</div>'
+				. '<p class="uf-ai-msg" data-uf-copy-msg aria-live="polite"></p>'
+				. '<label class="uf-field"><span>' . esc_html__( 'Paste the JSON reply from your AI chat', 'unfold' ) . '</span>'
+				. '<textarea class="uf-chat-json" data-uf-chat-json rows="5" placeholder="{ &quot;schema_version&quot;: &quot;0.2&quot;, &quot;meta&quot;: { ... } }"></textarea></label>'
+				. '<div class="uf-actions" style="margin-top:8px">'
+					. '<button type="button" class="uf-btn" data-uf-import-json>' . esc_html__( 'Import JSON into Review →', 'unfold' ) . '</button>'
+				. '</div>'
+				. '<div class="uf-alert uf-alert--error" data-uf-chat-error role="alert" hidden></div>'
+			. '</div>'
 			. '</section>'
 			. '<section aria-labelledby="uf-mine-h"><h2 id="uf-mine-h" class="uf-h2">' . esc_html__( 'Your projects', 'unfold' ) . '</h2>'
 			. ( $list ? '<ul class="uf-projlist">' . $list . '</ul>' : '<p class="uf-muted">' . esc_html__( 'Nothing uploaded yet.', 'unfold' ) . '</p>' ) . '</section>';

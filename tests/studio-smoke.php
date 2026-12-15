@@ -284,6 +284,24 @@ try {
 				? delete_option( 'unfold_lead_instructor_emails' )
 				: update_option( 'unfold_lead_instructor_emails', $prev_lead_opt );
 		}
+		wp_set_current_user( $student_id );
+		$imported_id = Unfold_Workflow::import_chat_json(
+			"Here is the JSON:\n```json\n{\"schema_version\":\"0.2\",\"meta\":{\"title\":\"Chat Imported Smoke\"},\"subsystems\":[{\"id\":\"sub_one\",\"name\":\"Sub One\",\"plain\":\"Short line.\",\"on\":[\"compute\"],\"category\":\"control\",\"inputs\":[\"sig_in\"]}],\"review\":{\"instructor_approved\":true}}\n```"
+		);
+		if ( is_wp_error( $imported_id ) || ! $imported_id ) {
+			throw new RuntimeException( 'Expected import_chat_json to create a project.' );
+		}
+		try {
+			$imp_raw = json_decode( Unfold_Store::get_raw( $imported_id ), true );
+			if ( 'review' !== Unfold_Workflow::state( $imported_id )
+				|| ! empty( $imp_raw['review']['instructor_approved'] )
+				|| 'sig_in' !== ( $imp_raw['subsystems'][0]['inputs'][0]['name'] ?? '' ) ) {
+				throw new RuntimeException( 'Expected import_chat_json to normalize inputs and force instructor_approved=false.' );
+			}
+		} finally {
+			wp_delete_post( $imported_id, true );
+			wp_set_current_user( 0 );
+		}
 	} finally {
 		wp_set_current_user( 0 );
 		$wdir = Unfold_Worlds::world_dir( $w_id );

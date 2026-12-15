@@ -392,8 +392,8 @@
 	 * Upload (dashboard and "replace files")
 	 * ---------------------------------------------------------------- */
 	function upload( file, projectId, ui, getAi ) {
-		if ( ! /\.zip$/i.test( file.name ) ) return Promise.reject( new Error( 'Choose a .zip file.' ) );
-		if ( file.size > C.maxZip ) return Promise.reject( new Error( 'The ZIP must be smaller than 1 GB.' ) );
+		if ( ! /\.(pdf|docx|zip)$/i.test( file.name ) ) return Promise.reject( new Error( 'Choose a .pdf, .docx, or .zip file.' ) );
+		if ( file.size > C.maxZip ) return Promise.reject( new Error( 'The file must be smaller than 1 GB.' ) );
 		ui.start( file );
 		return api( 'POST', '/uploads', { name: file.name, size: file.size, project: projectId || 0 } ).then( function ( s ) {
 			var offset = 0, size = s.chunk_bytes, t0 = Date.now();
@@ -453,6 +453,45 @@
 			}
 			upload( f, 0, ui, function () { return dashAi ? dashAi.payload() : null; } ).then( function ( p ) { location.href = C.workspace + ( C.workspace.indexOf( '?' ) === -1 ? '?' : '&' ) + 'project=' + p.id; } ).catch( ui.fail );
 		} );
+		var chatBox = dash.querySelector( '[data-uf-chat-import]' );
+		if ( chatBox ) {
+			var copyBtn = chatBox.querySelector( '[data-uf-copy-prompt]' ),
+				copyMsg = chatBox.querySelector( '[data-uf-copy-msg]' ),
+				jsonEl = chatBox.querySelector( '[data-uf-chat-json]' ),
+				importBtn = chatBox.querySelector( '[data-uf-import-json]' ),
+				chatErr = chatBox.querySelector( '[data-uf-chat-error]' );
+			if ( copyBtn ) {
+				copyBtn.addEventListener( 'click', function () {
+					var promptText = C.chatPrompt || '';
+					function okCopy() { if ( copyMsg ) copyMsg.textContent = 'Prompt copied! Attach your report in ChatGPT / Claude / Gemini and paste it.'; }
+					function fallbackCopy() {
+						var ta = document.createElement( 'textarea' ); ta.value = promptText; document.body.appendChild( ta ); ta.select();
+						try { document.execCommand( 'copy' ); okCopy(); } catch {}
+						document.body.removeChild( ta );
+					}
+					if ( navigator.clipboard && navigator.clipboard.writeText ) {
+						navigator.clipboard.writeText( promptText ).then( okCopy ).catch( fallbackCopy );
+					} else {
+						fallbackCopy();
+					}
+				} );
+			}
+			if ( importBtn && jsonEl ) {
+				importBtn.addEventListener( 'click', function () {
+					var raw = jsonEl.value.trim();
+					if ( ! raw ) {
+						chatErr.hidden = false; chatErr.textContent = 'Paste the JSON output from your AI chat first.'; jsonEl.focus(); return;
+					}
+					chatErr.hidden = true; importBtn.disabled = true; importBtn.textContent = 'Importing…';
+					api( 'POST', '/projects/import-json', { json: raw } ).then( function ( p ) {
+						location.href = C.workspace + ( C.workspace.indexOf( '?' ) === -1 ? '?' : '&' ) + 'project=' + p.id;
+					} ).catch( function ( e ) {
+						importBtn.disabled = false; importBtn.textContent = 'Import JSON into Review →';
+						chatErr.hidden = false; chatErr.textContent = e.message;
+					} );
+				} );
+			}
+		}
 	}
 
 	/* ------------------------------------------------------------------

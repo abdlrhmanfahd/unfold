@@ -348,10 +348,11 @@ class Unfold_Workflow {
 	public static function start_upload( $name, $size ) {
 		self::purge_stale_uploads();
 		if ( $size <= 0 || $size > self::MAX_ZIP_BYTES ) {
-			return new WP_Error( 'unfold_size', __( 'The ZIP must be smaller than 1 GB.', 'unfold' ), array( 'status' => 400 ) );
+			return new WP_Error( 'unfold_size', __( 'The file must be smaller than 1 GB.', 'unfold' ), array( 'status' => 400 ) );
 		}
-		if ( 'zip' !== strtolower( pathinfo( $name, PATHINFO_EXTENSION ) ) ) {
-			return new WP_Error( 'unfold_type', __( 'Upload a .zip file.', 'unfold' ), array( 'status' => 400 ) );
+		$ext = strtolower( pathinfo( $name, PATHINFO_EXTENSION ) );
+		if ( ! in_array( $ext, array( 'pdf', 'docx', 'zip' ), true ) ) {
+			return new WP_Error( 'unfold_type', __( 'Upload a .pdf, .docx, or .zip file.', 'unfold' ), array( 'status' => 400 ) );
 		}
 		if ( ! self::user_upload_slot_available( get_current_user_id() ) ) {
 			return new WP_Error( 'unfold_quota', __( 'Too many uploads in progress. Finish or wait for existing uploads.', 'unfold' ), array( 'status' => 429 ) );
@@ -421,6 +422,27 @@ class Unfold_Workflow {
 		}
 		delete_transient( 'unfold_upload_' . $upload_id );
 
+		$ext = strtolower( pathinfo( (string) $u['name'], PATHINFO_EXTENSION ) );
+		if ( in_array( $ext, array( 'pdf', 'docx' ), true ) ) {
+			$head = @file_get_contents( $part, false, null, 0, 16 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors,WordPress.WP.AlternativeFunctions
+			$ok_magic = ( 'pdf' === $ext )
+				? ( is_string( $head ) && false !== strpos( $head, '%PDF' ) )
+				: ( is_string( $head ) && 0 === strpos( $head, 'PK' ) );
+			if ( ! $ok_magic || ! class_exists( 'ZipArchive' ) ) {
+				self::cleanup_upload( $upload_id );
+				return new WP_Error( 'unfold_report_file', __( 'This file does not appear to be a valid PDF or Word (.docx) document.', 'unfold' ), array( 'status' => 400 ) );
+			}
+			$wrapped = self::upload_dir( $upload_id ) . '/wrapped.zip';
+			$wrap    = new ZipArchive();
+			if ( true !== $wrap->open( $wrapped, ZipArchive::CREATE | ZipArchive::OVERWRITE ) || ! $wrap->addFile( $part, $u['name'] ) ) {
+				$wrap->close();
+				self::cleanup_upload( $upload_id );
+				return new WP_Error( 'unfold_io', __( 'Could not package uploaded report.', 'unfold' ), array( 'status' => 500 ) );
+			}
+			$wrap->close();
+			@rename( $wrapped, $part ); // phpcs:ignore WordPress.PHP.NoSilencedErrors,WordPress.WP.AlternativeFunctions
+		}
+
 		$manifest = self::inspect_zip( $part );
 		if ( is_wp_error( $manifest ) ) {
 			self::cleanup_upload( $upload_id );
@@ -437,7 +459,7 @@ class Unfold_Workflow {
 				array(
 					'post_type'   => Unfold_Post_Type::TYPE,
 					'post_status' => 'draft',
-					'post_title'  => preg_replace( '/\.zip$/i', '', $u['name'] ),
+					'post_title'  => preg_replace( '/\.(zip|pdf|docx)$/i', '', $u['name'] ),
 					'post_author' => get_current_user_id(),
 				),
 				true
@@ -1049,5 +1071,163 @@ class Unfold_Workflow {
 			}
 		}
 		return null;
+	}
+
+	/** Prompt students can paste into ChatGPT Plus, Claude Pro, or Gemini along with their PDF/DOCX report. */
+	public static function chat_extraction_prompt() {
+		return <<<'PROMPT'
+Read the attached engineering project report and extract it into ONE valid JSON object matching Unfold schema_version "0.2".
+Rules:
+1. Reply with ONE JSON object ONLY (no prose, no explanations). Do not invent or guess any number: use null if unstated and mark every extracted status as "extracted".
+2. Put a page or section reference in every source_ref (e.g. "p. 2" or "Sec 3.1").
+3. Valid enum values:
+   - meta.platform.mode: "qlabs_sim" | "physical_qcar2" | "both" | null
+   - meta.platform.software_stack: array of "python" | "matlab_simulink" | "ros2" | "other"
+   - environment.map_source: "qlabs_builtin" | "custom" | "physical_track" | "other" | null
+   - environment.obstacles: "static" | "dynamic" | "both" | "none" | null
+   - sensors[].type: "lidar" | "rgb_camera" | "depth_camera" | "imu" | "wheel_encoder" | "other"
+   - subsystems[].category: "perception" | "localization" | "planning" | "control" | "task_allocation" | "fleet_coordination" | "communication" | "other"
+   - subsystems[].on: array of "chassis" | "wheels" | "servo" | "motor" | "encoder" | "battery" | "board" | "imu" | "compute" | "lidar" | "depth" | "csi" | "lights" | "wifi"
+4. Return this exact JSON shape:
+{
+  "schema_version": "0.2",
+  "meta": {
+    "title": "Project title",
+    "credit": null,
+    "question": "Short engineering question under 90 chars ending with ?",
+    "headline": { "label": "Metric name", "before": { "value": 0, "source_ref": "p. 1", "status": "extracted" }, "after": { "value": 0, "source_ref": "p. 1", "status": "extracted" }, "unit": "m" },
+    "short_description": "2-4 sentence plain summary of the project and findings.",
+    "platform": { "mode": "qlabs_sim", "vehicle_count": { "value": 1, "source_ref": "p. 1", "status": "extracted" }, "software_stack": ["python"] },
+    "keywords": ["Autonomous Vehicle", "QCar 2"]
+  },
+  "goal": {
+    "problem_statement": "...",
+    "objectives": ["..."],
+    "success_criteria": [{ "metric": "...", "target": 0, "unit": "..." }]
+  },
+  "environment": { "scenario": "...", "map_source": "qlabs_builtin", "map_file": null, "obstacles": "none", "other_agents": null },
+  "sensors": [{ "type": "rgb_camera", "purpose": "...", "rate_hz": { "value": null, "source_ref": null, "status": "extracted" }, "used_by": ["sub_id"] }],
+  "subsystems": [{
+    "id": "lowercase_slug",
+    "name": "1-3 Words",
+    "plain": "Short description under 10 words.",
+    "on": ["compute"],
+    "category": "control",
+    "description": "2-4 sentence technical explanation.",
+    "inputs": [{ "name": "signal_in", "unit": null, "from": null }],
+    "outputs": [{ "name": "signal_out", "unit": null, "to": null }],
+    "method": "Algorithm or controller name",
+    "equations": ["u(t) = K_p e(t)"],
+    "parameters": [{ "name": "param_name", "value": 0, "unit": null, "source_ref": "p. 2", "status": "extracted" }],
+    "rate_hz": { "value": null, "source_ref": null, "status": "extracted" },
+    "code_files": [],
+    "sim": null
+  }],
+  "connections": [{ "from": "sub_a", "to": "sub_b", "signal": "signal_name" }],
+  "data_files": [],
+  "results": {
+    "metrics": [{ "metric": "...", "value": { "value": 0, "source_ref": "p. 1", "status": "extracted" }, "unit": "...", "conditions": null }],
+    "media": [],
+    "limitations": [],
+    "future_work": []
+  }
+}
+If meta.headline has no quantitative before/after comparison in the report, set "headline": null.
+PROMPT;
+	}
+
+	/**
+	 * Import pasted JSON produced by a student's external AI chat session (ChatGPT/Claude/Gemini) into a Review draft.
+	 */
+	public static function import_chat_json( $raw_text, $post_id = 0 ) {
+		$clean = trim( (string) $raw_text );
+		$clean = preg_replace( '#<think>.*?</think>#is', '', $clean );
+		if ( preg_match( '/```(?:json)?\s*(\{.*\})\s*```/is', $clean, $m ) ) {
+			$clean = $m[1];
+		} else {
+			$start = strpos( $clean, '{' );
+			$end   = strrpos( $clean, '}' );
+			if ( false !== $start && false !== $end && $end > $start ) {
+				$clean = substr( $clean, $start, $end - $start + 1 );
+			}
+		}
+		$data = json_decode( $clean, true );
+		if ( ! is_array( $data ) || empty( $data ) ) {
+			return new WP_Error( 'unfold_json', __( 'Could not read a valid JSON object from the pasted text. Copy the JSON block from your AI chat and try again.', 'unfold' ), array( 'status' => 400 ) );
+		}
+
+		$data['schema_version'] = in_array( (string) ( $data['schema_version'] ?? '' ), array( '0.1', '0.2' ), true ) ? (string) $data['schema_version'] : '0.2';
+		if ( ! isset( $data['meta'] ) || ! is_array( $data['meta'] ) ) {
+			$data['meta'] = array();
+		}
+		$title = sanitize_text_field( (string) ( $data['meta']['title'] ?? '' ) );
+		if ( '' === $title ) {
+			$title                = __( 'Imported project', 'unfold' );
+			$data['meta']['title'] = $title;
+		}
+		if ( ! isset( $data['goal'] ) || ! is_array( $data['goal'] ) ) {
+			$data['goal'] = array( 'problem_statement' => null, 'objectives' => array(), 'success_criteria' => array() );
+		}
+		if ( ! isset( $data['environment'] ) || ! is_array( $data['environment'] ) ) {
+			$data['environment'] = array( 'scenario' => null, 'map_source' => null, 'map_file' => null, 'obstacles' => null, 'other_agents' => null );
+		}
+		foreach ( array( 'sensors', 'subsystems', 'connections', 'data_files' ) as $arr_k ) {
+			if ( ! isset( $data[ $arr_k ] ) || ! is_array( $data[ $arr_k ] ) ) {
+				$data[ $arr_k ] = array();
+			}
+		}
+		if ( ! isset( $data['results'] ) || ! is_array( $data['results'] ) ) {
+			$data['results'] = array( 'metrics' => array(), 'media' => array(), 'limitations' => array(), 'future_work' => array() );
+		}
+		foreach ( $data['subsystems'] as $idx => $sub ) {
+			if ( ! is_array( $sub ) ) {
+				unset( $data['subsystems'][ $idx ] );
+				continue;
+			}
+			foreach ( array( 'inputs' => 'from', 'outputs' => 'to' ) as $io_k => $dir_k ) {
+				$norm_io = array();
+				foreach ( (array) ( $sub[ $io_k ] ?? array() ) as $item ) {
+					if ( is_string( $item ) && '' !== trim( $item ) ) {
+						$norm_io[] = array( 'name' => trim( $item ), 'unit' => null, $dir_k => null );
+					} elseif ( is_array( $item ) && '' !== trim( (string) ( $item['name'] ?? '' ) ) ) {
+						$norm_io[] = array(
+							'name' => trim( (string) $item['name'] ),
+							'unit' => isset( $item['unit'] ) && is_string( $item['unit'] ) && '' !== trim( $item['unit'] ) ? $item['unit'] : null,
+							$dir_k => isset( $item[ $dir_k ] ) && is_string( $item[ $dir_k ] ) && '' !== trim( $item[ $dir_k ] ) ? $item[ $dir_k ] : null,
+						);
+					}
+				}
+				$data['subsystems'][ $idx ][ $io_k ] = $norm_io;
+			}
+		}
+		$data['subsystems'] = array_values( $data['subsystems'] );
+		$data['review']     = array( 'instructor_approved' => false );
+
+		if ( $post_id ) {
+			if ( ! self::can_edit( $post_id ) ) {
+				return new WP_Error( 'unfold_forbidden', __( 'This project is locked and cannot be replaced.', 'unfold' ), array( 'status' => 403 ) );
+			}
+			wp_update_post( array( 'ID' => $post_id, 'post_title' => $title ) );
+		} else {
+			$post_id = wp_insert_post(
+				array(
+					'post_type'   => Unfold_Post_Type::TYPE,
+					'post_status' => 'draft',
+					'post_title'  => $title,
+					'post_author' => get_current_user_id(),
+				),
+				true
+			);
+			if ( is_wp_error( $post_id ) ) {
+				return $post_id;
+			}
+		}
+
+		$encoded = wp_json_encode( $data, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES );
+		Unfold_Store::save( $post_id, $encoded );
+		self::log( $post_id, 'import_json', 'Imported JSON from AI chat', array( 'chars' => strlen( $encoded ) ) );
+		self::set_state( $post_id, 'review', __( 'Imported from AI chat.', 'unfold' ) );
+		self::attach_referenced( $post_id, $data );
+		return $post_id;
 	}
 }
