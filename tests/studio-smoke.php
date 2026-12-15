@@ -286,7 +286,7 @@ try {
 		}
 		wp_set_current_user( $student_id );
 		$imported_id = Unfold_Workflow::import_chat_json(
-			"Here is the JSON:\n```json\n{\"schema_version\":\"0.2\",\"meta\":{\"title\":\"Chat Imported Smoke\"},\"subsystems\":[{\"id\":\"sub_one\",\"name\":\"Sub One\",\"plain\":\"Short line.\",\"on\":[\"compute\"],\"category\":\"control\",\"inputs\":[\"sig_in\"]}],\"review\":{\"instructor_approved\":true}}\n```"
+			"Here is the JSON:\n```json\n{\"schema_version\":\"0.2\",\"meta\":{\"title\":{\"value\":\"Chat Imported Smoke\"},\"question\":{\"value\":\"Does normalization fix wrapped text?\"}},\"goal\":{\"problem_statement\":{\"value\":\"Wrapped problem\"},\"success_criteria\":[{\"metric\":\"Delta\",\"target\":0.005,\"unit\":\"m\"}]},\"sensors\":[{\"type\":\"lidar\",\"purpose\":\"scan\",\"used_by\":[\"sub_one\",\"ghost_sub\"]}],\"subsystems\":[{\"id\":\"sub_one\",\"name\":\"Sub One\",\"plain\":\"Short line.\",\"on\":[\"compute\"],\"category\":\"control\",\"inputs\":[\"sig_in\"]}],\"review\":{\"instructor_approved\":true}}\n```"
 		);
 		if ( is_wp_error( $imported_id ) || ! $imported_id ) {
 			throw new RuntimeException( 'Expected import_chat_json to create a project.' );
@@ -295,8 +295,12 @@ try {
 			$imp_raw = json_decode( Unfold_Store::get_raw( $imported_id ), true );
 			if ( 'review' !== Unfold_Workflow::state( $imported_id )
 				|| ! empty( $imp_raw['review']['instructor_approved'] )
+				|| 'Chat Imported Smoke' !== ( $imp_raw['meta']['title'] ?? '' )
+				|| 'Does normalization fix wrapped text?' !== ( $imp_raw['meta']['question'] ?? '' )
+				|| 0.005 !== (float) ( $imp_raw['goal']['success_criteria'][0]['target']['value'] ?? 0 )
+				|| array( 'sub_one' ) !== ( $imp_raw['sensors'][0]['used_by'] ?? array() )
 				|| 'sig_in' !== ( $imp_raw['subsystems'][0]['inputs'][0]['name'] ?? '' ) ) {
-				throw new RuntimeException( 'Expected import_chat_json to normalize inputs and force instructor_approved=false.' );
+				throw new RuntimeException( 'Expected import_chat_json to unwrap strings, coerce target, prune dangling used_by, and force instructor_approved=false.' );
 			}
 		} finally {
 			wp_delete_post( $imported_id, true );

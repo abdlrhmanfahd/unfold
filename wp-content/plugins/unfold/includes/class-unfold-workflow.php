@@ -409,9 +409,9 @@ class Unfold_Workflow {
 	}
 
 	/**
-	 * Finish an upload: validate the ZIP, create or update the project, queue extraction.
+	 * Finish an upload: validate the archive/report, create or update the project, and optionally queue AI extraction.
 	 */
-	public static function finish_upload( $upload_id, $post_id = 0, $ai = null ) {
+	public static function finish_upload( $upload_id, $post_id = 0, $ai = null, $skip_extract = false ) {
 		$u = get_transient( 'unfold_upload_' . $upload_id );
 		if ( ! $u || (int) $u['user'] !== get_current_user_id() || ! empty( $u['world'] ) ) {
 			return new WP_Error( 'unfold_upload', __( 'Upload not found or expired.', 'unfold' ), array( 'status' => 404 ) );
@@ -480,9 +480,13 @@ class Unfold_Workflow {
 		update_post_meta( $post_id, '_unfold_manifest', $manifest );
 		update_post_meta( $post_id, '_unfold_zip_name', $u['name'] );
 		update_post_meta( $post_id, '_unfold_report', $manifest['report_guess'] );
-		self::log( $post_id, 'upload', $u['name'], array( 'bytes' => $u['size'], 'files' => count( $manifest['files'] ) ) );
-		Unfold_AI::save_project_choice( $post_id, $ai, get_current_user_id() );
-		self::queue_extraction( $post_id );
+		self::log( $post_id, 'upload', $u['name'], array( 'bytes' => $u['size'], 'files' => count( $manifest['files'] ), 'skip_extract' => (bool) $skip_extract ) );
+		if ( $skip_extract ) {
+			self::set_state( $post_id, 'review', __( 'Files uploaded — ready for AI chat JSON import.', 'unfold' ) );
+		} else {
+			Unfold_AI::save_project_choice( $post_id, $ai, get_current_user_id() );
+			self::queue_extraction( $post_id );
+		}
 		return $post_id;
 	}
 
@@ -1073,14 +1077,16 @@ class Unfold_Workflow {
 		return null;
 	}
 
-	/** Prompt students can paste into ChatGPT Plus, Claude Pro, or Gemini along with their PDF/DOCX report. */
-	public static function chat_extraction_prompt() {
-		return <<<'PROMPT'
-Read the attached engineering project report and extract it into ONE valid JSON object matching Unfold schema_version "0.2".
+	/** Build a ZIP-aware prompt listing exact uploaded images, CSV headers, and simulation rules for external AI chat. */
+	public static function chat_extraction_prompt( $post_id = 0 ) {
+		$prompt = <<<'PROMPT'
+Read the attached engineering project report (and use the <project_files> inventory below if provided) and extract it into ONE valid JSON object matching Unfold schema_version "0.2".
 Rules:
 1. Reply with ONE JSON object ONLY (no prose, no explanations). Do not invent or guess any number: use null if unstated and mark every extracted status as "extracted".
-2. Put a page or section reference in every source_ref (e.g. "p. 2" or "Sec 3.1").
-3. Valid enum values:
+2. Plain text fields (meta.title, meta.question, meta.short_description, goal.problem_statement, environment.scenario, subsystems[].description, subsystems[].plain, subsystems[].method) MUST be plain strings (never {value, source_ref, status} objects).
+3. Tracked numeric fields (meta.headline.before/after, meta.platform.vehicle_count, goal.success_criteria[].target, sensors[].rate_hz, subsystems[].rate_hz, subsystems[].parameters[].value, data_files[].sample_rate_hz, results.metrics[].value) MUST be objects: { "value": number_or_null, "source_ref": "p. 1", "status": "extracted" }.
+4. Only reference exact file paths that appear in <project_files> (if <project_files> is absent, use [] for data_files, media, and code_files). Put real experimental figures in results.media, real CSV logs in data_files, and real code in subsystems[].code_files.
+5. Valid enum values:
    - meta.platform.mode: "qlabs_sim" | "physical_qcar2" | "both" | null
    - meta.platform.software_stack: array of "python" | "matlab_simulink" | "ros2" | "other"
    - environment.map_source: "qlabs_builtin" | "custom" | "physical_track" | "other" | null
@@ -1088,7 +1094,11 @@ Rules:
    - sensors[].type: "lidar" | "rgb_camera" | "depth_camera" | "imu" | "wheel_encoder" | "other"
    - subsystems[].category: "perception" | "localization" | "planning" | "control" | "task_allocation" | "fleet_coordination" | "communication" | "other"
    - subsystems[].on: array of "chassis" | "wheels" | "servo" | "motor" | "encoder" | "battery" | "board" | "imu" | "compute" | "lidar" | "depth" | "csi" | "lights" | "wifi"
-4. Return this exact JSON shape:
+6. Interactive simulation field ("sim") on control/planning subsystems when matching CSV logs exist:
+   - "path_follow" template (lateral steering / Stanley / bias compensation): inputs must include k, v_soft, dmax, b, bhat, ref_off, corridor, duration, wheelbase, v_ref (each { "value": ..., "source_ref": ..., "status": "extracted" }); data rows use role "route" (columns ["x_m","y_m"] or route coords), optional "speed" (columns ["t","v_meas"]), and "run" trials (columns ["t","e_truth"] with "set": [{ "name": "b", "value": ... }, { "name": "bhat", "value": ... }]).
+   - "speed_loop" template (longitudinal PI / cruise control): inputs include v_ref, kp, ki, umax; data rows use role "run" (columns ["t","v_meas"]).
+   - Otherwise set "sim": null. Set "student_approved": false.
+7. Exact JSON structure:
 {
   "schema_version": "0.2",
   "meta": {
@@ -1103,7 +1113,7 @@ Rules:
   "goal": {
     "problem_statement": "...",
     "objectives": ["..."],
-    "success_criteria": [{ "metric": "...", "target": 0, "unit": "..." }]
+    "success_criteria": [{ "metric": "...", "target": { "value": 0, "source_ref": "p. 1", "status": "extracted" }, "unit": "..." }]
   },
   "environment": { "scenario": "...", "map_source": "qlabs_builtin", "map_file": null, "obstacles": "none", "other_agents": null },
   "sensors": [{ "type": "rgb_camera", "purpose": "...", "rate_hz": { "value": null, "source_ref": null, "status": "extracted" }, "used_by": ["sub_id"] }],
@@ -1124,16 +1134,139 @@ Rules:
     "sim": null
   }],
   "connections": [{ "from": "sub_a", "to": "sub_b", "signal": "signal_name" }],
-  "data_files": [],
+  "data_files": [{ "file": "exact/path.csv", "description": "...", "subsystem": "sub_id", "format": "csv", "sample_rate_hz": { "value": null, "source_ref": null, "status": "extracted" }, "columns": [{ "name": "t", "unit": "s" }] }],
   "results": {
     "metrics": [{ "metric": "...", "value": { "value": 0, "source_ref": "p. 1", "status": "extracted" }, "unit": "...", "conditions": null }],
-    "media": [],
+    "media": [{ "file": "exact/figure.png", "caption": "...", "part": "sub_id" }],
     "limitations": [],
     "future_work": []
   }
 }
 If meta.headline has no quantitative before/after comparison in the report, set "headline": null.
 PROMPT;
+
+		$post_id = absint( $post_id );
+		if ( $post_id <= 0 ) {
+			return $prompt;
+		}
+		$man   = self::manifest( $post_id );
+		$files = is_array( $man['files'] ?? null ) ? $man['files'] : array();
+		if ( ! $files ) {
+			return $prompt;
+		}
+
+		$images = array();
+		$data   = array();
+		$codes  = array();
+		foreach ( $files as $f ) {
+			if ( ! empty( $f['blocked'] ) || empty( $f['path'] ) ) {
+				continue;
+			}
+			$p    = (string) $f['path'];
+			$kind = (string) ( $f['kind'] ?? 'other' );
+			if ( 'image' === $kind ) {
+				$images[] = $p;
+			} elseif ( 'data' === $kind && preg_match( '/\.(csv|tsv|json)$/i', $p ) ) {
+				$data[] = $p;
+			} elseif ( 'code' === $kind && ! preg_match( '#(^|/)(reference|references|papers|vendor|tests)/#i', $p ) ) {
+				$codes[] = $p;
+			}
+		}
+
+		usort(
+			$data,
+			static function ( $a, $b ) {
+				$score = static function ( $p ) {
+					$low = strtolower( $p );
+					$s   = 0;
+					$s  += preg_match( '/reference_path|summary|nominal|m01_|cal_|calib|control|config/', $low ) ? -20 : 0;
+					$s  += preg_match( '/(?:^|\/)m(0[2-9]|[1-9]\d)_|attempts/', $low ) ? 15 : 0;
+					$s  += preg_match( '/_truth\.csv$/', $low ) ? 8 : 0;
+					return $s;
+				};
+				$sa = $score( $a );
+				$sb = $score( $b );
+				return $sa !== $sb ? ( $sa <=> $sb ) : strcmp( $a, $b );
+			}
+		);
+
+		$headers  = array();
+		$zip_file = self::zip_path( $post_id );
+		if ( $zip_file && class_exists( 'ZipArchive' ) ) {
+			$zip = new ZipArchive();
+			if ( true === $zip->open( $zip_file, ZipArchive::RDONLY ) ) {
+				foreach ( array_slice( $data, 0, 15 ) as $dp ) {
+					if ( ! preg_match( '/\.(csv|tsv)$/i', $dp ) ) {
+						continue;
+					}
+					$stream = $zip->getStream( $dp );
+					if ( $stream ) {
+						$line = fgets( $stream, 1024 );
+						fclose( $stream ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+						if ( is_string( $line ) && '' !== trim( $line ) ) {
+							$headers[ $dp ] = trim( $line );
+						}
+					}
+				}
+				$zip->close();
+			}
+		}
+
+		$inv   = array( "\n<project_files>" );
+		$rep   = (string) get_post_meta( $post_id, '_unfold_report', true );
+		if ( $rep ) {
+			$inv[] = 'Primary report: ' . $rep;
+		}
+		if ( $images ) {
+			$inv[] = 'Images (use exact path in results.media[].file):';
+			foreach ( array_slice( $images, 0, 25 ) as $im ) {
+				$inv[] = '  - ' . $im;
+			}
+		}
+		if ( $data ) {
+			$inv[] = 'Data files (use exact path in data_files[].file and subsystems[].sim.data[].file):';
+			foreach ( array_slice( $data, 0, 15 ) as $dp ) {
+				$inv[] = '  - ' . $dp . ( isset( $headers[ $dp ] ) ? '  [columns: ' . $headers[ $dp ] . ']' : '' );
+			}
+		}
+		if ( $codes ) {
+			$inv[] = 'Code files (use exact path in subsystems[].code_files):';
+			foreach ( array_slice( $codes, 0, 15 ) as $cp ) {
+				$inv[] = '  - ' . $cp;
+			}
+		}
+		$inv[] = '</project_files>';
+		return $prompt . "\n" . implode( "\n", $inv );
+	}
+
+	/** Unwrap accidental {value, source_ref, status} wrappers on plain text fields. */
+	private static function unwrap_text_value( $val ) {
+		if ( is_array( $val ) && array_key_exists( 'value', $val ) ) {
+			$val = $val['value'];
+		}
+		if ( is_string( $val ) ) {
+			$t = trim( $val );
+			return '' !== $t ? $t : null;
+		}
+		return ( is_int( $val ) || is_float( $val ) ) ? (string) $val : null;
+	}
+
+	/** Coerce a bare number or tracked-value array into {value, source_ref, status}. */
+	private static function coerce_tracked_number( $val, $int_only = false ) {
+		$empty = array( 'value' => null, 'source_ref' => null, 'status' => 'extracted' );
+		if ( is_array( $val ) ) {
+			$v   = $val['value'] ?? null;
+			$num = ( is_int( $v ) || is_float( $v ) || ( is_string( $v ) && is_numeric( trim( $v ) ) ) )
+				? ( $int_only ? (int) $v : (float) $v )
+				: null;
+			$ref = isset( $val['source_ref'] ) && is_string( $val['source_ref'] ) && '' !== trim( $val['source_ref'] ) ? trim( $val['source_ref'] ) : null;
+			$st  = in_array( $val['status'] ?? '', array( 'extracted', 'confirmed', 'missing', 'not_applicable' ), true ) ? $val['status'] : 'extracted';
+			return array( 'value' => null === $num ? null : $num, 'source_ref' => $ref, 'status' => $st );
+		}
+		if ( is_int( $val ) || is_float( $val ) || ( is_string( $val ) && is_numeric( trim( $val ) ) ) ) {
+			return array( 'value' => $int_only ? (int) $val : (float) $val, 'source_ref' => null, 'status' => 'extracted' );
+		}
+		return $empty;
 	}
 
 	/**
@@ -1160,16 +1293,52 @@ PROMPT;
 		if ( ! isset( $data['meta'] ) || ! is_array( $data['meta'] ) ) {
 			$data['meta'] = array();
 		}
+		foreach ( array( 'title', 'credit', 'question', 'short_description' ) as $mk ) {
+			if ( array_key_exists( $mk, $data['meta'] ) ) {
+				$data['meta'][ $mk ] = self::unwrap_text_value( $data['meta'][ $mk ] );
+			}
+		}
 		$title = sanitize_text_field( (string) ( $data['meta']['title'] ?? '' ) );
 		if ( '' === $title ) {
 			$title                = __( 'Imported project', 'unfold' );
 			$data['meta']['title'] = $title;
 		}
+		if ( isset( $data['meta']['headline'] ) && is_array( $data['meta']['headline'] ) ) {
+			$data['meta']['headline']['label']  = self::unwrap_text_value( $data['meta']['headline']['label'] ?? null ) ?? 'Headline';
+			$data['meta']['headline']['unit']   = self::unwrap_text_value( $data['meta']['headline']['unit'] ?? null );
+			$data['meta']['headline']['before'] = self::coerce_tracked_number( $data['meta']['headline']['before'] ?? null );
+			$data['meta']['headline']['after']  = self::coerce_tracked_number( $data['meta']['headline']['after'] ?? null );
+		}
+		if ( ! isset( $data['meta']['platform'] ) || ! is_array( $data['meta']['platform'] ) ) {
+			$data['meta']['platform'] = array( 'mode' => null, 'vehicle_count' => self::coerce_tracked_number( null, true ), 'software_stack' => array() );
+		} else {
+			$data['meta']['platform']['vehicle_count'] = self::coerce_tracked_number( $data['meta']['platform']['vehicle_count'] ?? null, true );
+		}
+
 		if ( ! isset( $data['goal'] ) || ! is_array( $data['goal'] ) ) {
 			$data['goal'] = array( 'problem_statement' => null, 'objectives' => array(), 'success_criteria' => array() );
+		} else {
+			if ( array_key_exists( 'problem_statement', $data['goal'] ) ) {
+				$data['goal']['problem_statement'] = self::unwrap_text_value( $data['goal']['problem_statement'] );
+			}
+			$crit = array();
+			foreach ( (array) ( $data['goal']['success_criteria'] ?? array() ) as $sc ) {
+				if ( is_string( $sc ) && '' !== trim( $sc ) ) {
+					$crit[] = array( 'metric' => trim( $sc ), 'target' => self::coerce_tracked_number( null ), 'unit' => null );
+				} elseif ( is_array( $sc ) && '' !== trim( (string) ( $sc['metric'] ?? '' ) ) ) {
+					$crit[] = array(
+						'metric' => trim( (string) $sc['metric'] ),
+						'target' => self::coerce_tracked_number( $sc['target'] ?? null ),
+						'unit'   => self::unwrap_text_value( $sc['unit'] ?? null ),
+					);
+				}
+			}
+			$data['goal']['success_criteria'] = $crit;
 		}
 		if ( ! isset( $data['environment'] ) || ! is_array( $data['environment'] ) ) {
 			$data['environment'] = array( 'scenario' => null, 'map_source' => null, 'map_file' => null, 'obstacles' => null, 'other_agents' => null );
+		} elseif ( array_key_exists( 'scenario', $data['environment'] ) ) {
+			$data['environment']['scenario'] = self::unwrap_text_value( $data['environment']['scenario'] );
 		}
 		foreach ( array( 'sensors', 'subsystems', 'connections', 'data_files' ) as $arr_k ) {
 			if ( ! isset( $data[ $arr_k ] ) || ! is_array( $data[ $arr_k ] ) ) {
@@ -1179,11 +1348,19 @@ PROMPT;
 		if ( ! isset( $data['results'] ) || ! is_array( $data['results'] ) ) {
 			$data['results'] = array( 'metrics' => array(), 'media' => array(), 'limitations' => array(), 'future_work' => array() );
 		}
+
+		$valid_sub_ids = array();
 		foreach ( $data['subsystems'] as $idx => $sub ) {
 			if ( ! is_array( $sub ) ) {
 				unset( $data['subsystems'][ $idx ] );
 				continue;
 			}
+			foreach ( array( 'plain', 'description', 'method' ) as $sk ) {
+				if ( array_key_exists( $sk, $sub ) ) {
+					$data['subsystems'][ $idx ][ $sk ] = self::unwrap_text_value( $sub[ $sk ] );
+				}
+			}
+			$data['subsystems'][ $idx ]['rate_hz'] = self::coerce_tracked_number( $sub['rate_hz'] ?? null );
 			foreach ( array( 'inputs' => 'from', 'outputs' => 'to' ) as $io_k => $dir_k ) {
 				$norm_io = array();
 				foreach ( (array) ( $sub[ $io_k ] ?? array() ) as $item ) {
@@ -1192,16 +1369,83 @@ PROMPT;
 					} elseif ( is_array( $item ) && '' !== trim( (string) ( $item['name'] ?? '' ) ) ) {
 						$norm_io[] = array(
 							'name' => trim( (string) $item['name'] ),
-							'unit' => isset( $item['unit'] ) && is_string( $item['unit'] ) && '' !== trim( $item['unit'] ) ? $item['unit'] : null,
-							$dir_k => isset( $item[ $dir_k ] ) && is_string( $item[ $dir_k ] ) && '' !== trim( $item[ $dir_k ] ) ? $item[ $dir_k ] : null,
+							'unit' => self::unwrap_text_value( $item['unit'] ?? null ),
+							$dir_k => self::unwrap_text_value( $item[ $dir_k ] ?? null ),
 						);
 					}
 				}
 				$data['subsystems'][ $idx ][ $io_k ] = $norm_io;
 			}
+			$norm_p = array();
+			foreach ( (array) ( $sub['parameters'] ?? array() ) as $pm ) {
+				if ( ! is_array( $pm ) || '' === trim( (string) ( $pm['name'] ?? '' ) ) ) {
+					continue;
+				}
+				$coerced  = self::coerce_tracked_number( $pm );
+				$norm_p[] = array(
+					'name'       => trim( (string) $pm['name'] ),
+					'value'      => $coerced['value'],
+					'unit'       => self::unwrap_text_value( $pm['unit'] ?? null ),
+					'source_ref' => $coerced['source_ref'],
+					'status'     => $coerced['status'],
+				);
+			}
+			$data['subsystems'][ $idx ]['parameters'] = $norm_p;
+			if ( ! empty( $sub['id'] ) && is_string( $sub['id'] ) ) {
+				$valid_sub_ids[] = $sub['id'];
+			}
 		}
 		$data['subsystems'] = array_values( $data['subsystems'] );
-		$data['review']     = array( 'instructor_approved' => false );
+
+		foreach ( $data['sensors'] as $si => $sr ) {
+			if ( ! is_array( $sr ) ) {
+				unset( $data['sensors'][ $si ] );
+				continue;
+			}
+			$data['sensors'][ $si ]['rate_hz'] = self::coerce_tracked_number( $sr['rate_hz'] ?? null );
+			$data['sensors'][ $si ]['used_by'] = array_values(
+				array_filter(
+					(array) ( $sr['used_by'] ?? array() ),
+					static function ( $uid ) use ( $valid_sub_ids ) {
+						return is_string( $uid ) && in_array( $uid, $valid_sub_ids, true );
+					}
+				)
+			);
+		}
+		$data['sensors'] = array_values( $data['sensors'] );
+
+		$data['connections'] = array_values(
+			array_filter(
+				$data['connections'],
+				static function ( $c ) use ( $valid_sub_ids ) {
+					return is_array( $c ) && in_array( $c['from'] ?? '', $valid_sub_ids, true ) && in_array( $c['to'] ?? '', $valid_sub_ids, true );
+				}
+			)
+		);
+		foreach ( $data['data_files'] as $di => $df ) {
+			if ( ! is_array( $df ) ) {
+				unset( $data['data_files'][ $di ] );
+				continue;
+			}
+			$data['data_files'][ $di ]['sample_rate_hz'] = self::coerce_tracked_number( $df['sample_rate_hz'] ?? null );
+			if ( ! in_array( $df['subsystem'] ?? '', $valid_sub_ids, true ) ) {
+				$data['data_files'][ $di ]['subsystem'] = null;
+			}
+		}
+		$data['data_files'] = array_values( $data['data_files'] );
+
+		foreach ( (array) ( $data['results']['metrics'] ?? array() ) as $mi => $mt ) {
+			if ( is_array( $mt ) ) {
+				$data['results']['metrics'][ $mi ]['value'] = self::coerce_tracked_number( $mt['value'] ?? null );
+			}
+		}
+		foreach ( (array) ( $data['results']['media'] ?? array() ) as $mi => $md ) {
+			if ( is_array( $md ) && ! in_array( $md['part'] ?? '', $valid_sub_ids, true ) ) {
+				$data['results']['media'][ $mi ]['part'] = null;
+			}
+		}
+
+		$data['review'] = array( 'instructor_approved' => false );
 
 		if ( $post_id ) {
 			if ( ! self::can_edit( $post_id ) ) {
@@ -1228,6 +1472,9 @@ PROMPT;
 		self::log( $post_id, 'import_json', 'Imported JSON from AI chat', array( 'chars' => strlen( $encoded ) ) );
 		self::set_state( $post_id, 'review', __( 'Imported from AI chat.', 'unfold' ) );
 		self::attach_referenced( $post_id, $data );
+		if ( class_exists( 'Unfold_SimData' ) ) {
+			Unfold_SimData::get( $post_id, $data );
+		}
 		return $post_id;
 	}
 }

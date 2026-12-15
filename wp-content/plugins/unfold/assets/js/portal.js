@@ -391,7 +391,7 @@
 	/* ------------------------------------------------------------------
 	 * Upload (dashboard and "replace files")
 	 * ---------------------------------------------------------------- */
-	function upload( file, projectId, ui, getAi ) {
+	function upload( file, projectId, ui, getAi, skipExtract ) {
 		if ( ! /\.(pdf|docx|zip)$/i.test( file.name ) ) return Promise.reject( new Error( 'Choose a .pdf, .docx, or .zip file.' ) );
 		if ( file.size > C.maxZip ) return Promise.reject( new Error( 'The file must be smaller than 1 GB.' ) );
 		ui.start( file );
@@ -399,8 +399,8 @@
 			var offset = 0, size = s.chunk_bytes, t0 = Date.now();
 			function next() {
 				if ( offset >= file.size ) {
-					var doneBody = { project: projectId || 0 };
-					if ( getAi ) { var aiVal = getAi(); if ( aiVal ) doneBody.ai = aiVal; }
+					var doneBody = { project: projectId || 0, skip_extract: !! skipExtract };
+					if ( ! skipExtract && getAi ) { var aiVal = getAi(); if ( aiVal ) doneBody.ai = aiVal; }
 					return api( 'POST', '/uploads/' + s.upload_id + '/complete', doneBody );
 				}
 				var blob = file.slice( offset, Math.min( file.size, offset + size ) );
@@ -441,6 +441,47 @@
 		};
 	}
 
+	function wireChatImport( chatBox, projectId, getPrompt, onDone ) {
+		if ( ! chatBox ) return;
+		var copyBtn = chatBox.querySelector( '[data-uf-copy-prompt]' ),
+			copyMsg = chatBox.querySelector( '[data-uf-copy-msg]' ),
+			jsonEl = chatBox.querySelector( '[data-uf-chat-json]' ),
+			importBtn = chatBox.querySelector( '[data-uf-import-json]' ),
+			chatErr = chatBox.querySelector( '[data-uf-chat-error]' );
+		if ( copyBtn ) {
+			copyBtn.addEventListener( 'click', function () {
+				var promptText = getPrompt ? ( getPrompt() || '' ) : ( C.chatPrompt || '' );
+				function okCopy() { if ( copyMsg ) copyMsg.textContent = projectId ? 'Project-aware prompt copied (includes real image & CSV names)! Attach your report in ChatGPT / Claude / Gemini and paste it.' : 'Prompt copied! Attach your report in ChatGPT / Claude / Gemini and paste it.'; }
+				function fallbackCopy() {
+					var ta = document.createElement( 'textarea' ); ta.value = promptText; document.body.appendChild( ta ); ta.select();
+					try { document.execCommand( 'copy' ); okCopy(); } catch {}
+					document.body.removeChild( ta );
+				}
+				if ( navigator.clipboard && navigator.clipboard.writeText ) {
+					navigator.clipboard.writeText( promptText ).then( okCopy ).catch( fallbackCopy );
+				} else {
+					fallbackCopy();
+				}
+			} );
+		}
+		if ( importBtn && jsonEl ) {
+			var origLabel = importBtn.textContent;
+			importBtn.addEventListener( 'click', function () {
+				var raw = jsonEl.value.trim();
+				if ( ! raw ) {
+					chatErr.hidden = false; chatErr.textContent = 'Paste the JSON output from your AI chat first.'; jsonEl.focus(); return;
+				}
+				chatErr.hidden = true; importBtn.disabled = true; importBtn.textContent = 'Importing…';
+				api( 'POST', '/projects/import-json', { json: raw, project: projectId || 0 } ).then( function ( p ) {
+					onDone( p );
+				} ).catch( function ( e ) {
+					importBtn.disabled = false; importBtn.textContent = origLabel;
+					chatErr.hidden = false; chatErr.textContent = e.message;
+				} );
+			} );
+		}
+	}
+
 	var dash = document.getElementById( 'uf-upload' );
 	if ( dash ) {
 		var ui = uploadUI( dash );
@@ -451,46 +492,32 @@
 				dashAi.focusKey();
 				return;
 			}
-			upload( f, 0, ui, function () { return dashAi ? dashAi.payload() : null; } ).then( function ( p ) { location.href = C.workspace + ( C.workspace.indexOf( '?' ) === -1 ? '?' : '&' ) + 'project=' + p.id; } ).catch( ui.fail );
+			upload( f, 0, ui, function () { return dashAi ? dashAi.payload() : null; }, false ).then( function ( p ) { location.href = C.workspace + ( C.workspace.indexOf( '?' ) === -1 ? '?' : '&' ) + 'project=' + p.id; } ).catch( ui.fail );
 		} );
 		var chatBox = dash.querySelector( '[data-uf-chat-import]' );
 		if ( chatBox ) {
-			var copyBtn = chatBox.querySelector( '[data-uf-copy-prompt]' ),
-				copyMsg = chatBox.querySelector( '[data-uf-copy-msg]' ),
-				jsonEl = chatBox.querySelector( '[data-uf-chat-json]' ),
-				importBtn = chatBox.querySelector( '[data-uf-import-json]' ),
-				chatErr = chatBox.querySelector( '[data-uf-chat-error]' );
-			if ( copyBtn ) {
-				copyBtn.addEventListener( 'click', function () {
-					var promptText = C.chatPrompt || '';
-					function okCopy() { if ( copyMsg ) copyMsg.textContent = 'Prompt copied! Attach your report in ChatGPT / Claude / Gemini and paste it.'; }
-					function fallbackCopy() {
-						var ta = document.createElement( 'textarea' ); ta.value = promptText; document.body.appendChild( ta ); ta.select();
-						try { document.execCommand( 'copy' ); okCopy(); } catch {}
-						document.body.removeChild( ta );
-					}
-					if ( navigator.clipboard && navigator.clipboard.writeText ) {
-						navigator.clipboard.writeText( promptText ).then( okCopy ).catch( fallbackCopy );
-					} else {
-						fallbackCopy();
-					}
-				} );
-			}
-			if ( importBtn && jsonEl ) {
-				importBtn.addEventListener( 'click', function () {
-					var raw = jsonEl.value.trim();
-					if ( ! raw ) {
-						chatErr.hidden = false; chatErr.textContent = 'Paste the JSON output from your AI chat first.'; jsonEl.focus(); return;
-					}
-					chatErr.hidden = true; importBtn.disabled = true; importBtn.textContent = 'Importing…';
-					api( 'POST', '/projects/import-json', { json: raw } ).then( function ( p ) {
+			var chatInput = chatBox.querySelector( '[data-uf-chat-drop] input[type=file]' ),
+				chatProg = chatBox.querySelector( '[data-uf-chat-progress]' ),
+				chatBar = chatProg ? chatProg.querySelector( '.uf-progress-bar span' ) : null,
+				chatProgTxt = chatBox.querySelector( '[data-uf-chat-progress-text]' ),
+				chatErrBox = chatBox.querySelector( '[data-uf-chat-error]' );
+			if ( chatInput && chatProg ) {
+				var chatUi = {
+					start: function ( f ) { chatErrBox.hidden = true; chatProg.hidden = false; chatBar.style.width = '0%'; chatProgTxt.textContent = 'Uploading ' + f.name + ' (no API)…'; },
+					progress: function ( p, t ) { chatBar.style.width = Math.round( p * 100 ) + '%'; chatProgTxt.textContent = t; },
+					fail: function ( e ) { chatProg.hidden = true; chatErrBox.hidden = false; chatErrBox.textContent = e.message; },
+				};
+				chatInput.addEventListener( 'change', function () {
+					if ( ! chatInput.files[ 0 ] ) return;
+					var f = chatInput.files[ 0 ]; chatInput.value = '';
+					upload( f, 0, chatUi, null, true ).then( function ( p ) {
 						location.href = C.workspace + ( C.workspace.indexOf( '?' ) === -1 ? '?' : '&' ) + 'project=' + p.id;
-					} ).catch( function ( e ) {
-						importBtn.disabled = false; importBtn.textContent = 'Import JSON into Review →';
-						chatErr.hidden = false; chatErr.textContent = e.message;
-					} );
+					} ).catch( chatUi.fail );
 				} );
 			}
+			wireChatImport( chatBox, 0, function () { return C.chatPrompt || ''; }, function ( p ) {
+				location.href = C.workspace + ( C.workspace.indexOf( '?' ) === -1 ? '?' : '&' ) + 'project=' + p.id;
+			} );
 		}
 	}
 
@@ -585,8 +612,23 @@
 					} ).join( '' )
 					+ '</select></label>';
 			}
+			var openByDefault = ! P.data;
+			var projChat = '<details class="uf-chat-import uf-chat-import--proj" data-uf-proj-chat' + ( openByDefault ? ' open' : '' ) + '>'
+				+ '<summary class="uf-chat-summary">' + ( openByDefault ? 'Step 2 &amp; 3: Copy Project Prompt &amp; Paste AI Chat JSON (Attaches uploaded images, CSVs &amp; simulations)' : 'Replace / Import via ChatGPT Plus / Claude Pro / Gemini JSON' ) + '</summary>'
+				+ '<div class="uf-chat-head" style="margin-top:10px">'
+					.concat( '<div><p class="uf-muted uf-chat-sub">Your uploaded ZIP files, PNG figures, CSV columns, and simulation rules are already embedded in this prompt. Copy it, attach your PDF report in ChatGPT / Claude / Gemini, and paste the JSON reply below.</p></div>' )
+					.concat( '<div class="uf-chat-links"><button type="button" class="uf-btn" data-uf-copy-prompt>Copy Project Prompt</button>' )
+					.concat( '<a class="uf-btn uf-btn--ghost" href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer">ChatGPT ↗</a>' )
+					.concat( '<a class="uf-btn uf-btn--ghost" href="https://claude.ai/" target="_blank" rel="noopener noreferrer">Claude ↗</a>' )
+					.concat( '<a class="uf-btn uf-btn--ghost" href="https://gemini.google.com/" target="_blank" rel="noopener noreferrer">Gemini ↗</a></div></div>' )
+				+ '<p class="uf-ai-msg" data-uf-copy-msg aria-live="polite"></p>'
+				+ '<label class="uf-field"><span>Paste the JSON reply from your AI chat</span><textarea class="uf-chat-json" data-uf-chat-json rows="5" placeholder="{ &quot;schema_version&quot;: &quot;0.2&quot;, ... }"></textarea></label>'
+				+ '<div class="uf-actions" style="margin-top:8px"><button type="button" class="uf-btn" data-uf-import-json>Import JSON &amp; Attach Files →</button></div>'
+				+ '<div class="uf-alert uf-alert--error" data-uf-chat-error role="alert" hidden></div>'
+				+ '</details>';
 			html += '<div class="uf-editor-intro"><div><h2 class="uf-h3">Check what Unfold found</h2><p class="uf-muted">Everything below was read from your report. Fix anything wrong, fill in what is missing, and mark each number <strong>✓ Confirmed</strong> once you have checked it. Values that do not exist in your project can be marked <em>Doesn’t apply</em>. Never guess a number.</p>' + filesLine + '</div>'
 				+ '<div class="uf-editor-meter" data-uf-meter></div></div>'
+				+ projChat
 				+ '<div class="uf-errors" data-uf-errors></div>'
 				+ mediaNotes()
 				+ '<div class="uf-form-host" data-uf-form></div>'
@@ -597,6 +639,14 @@
 				+ '<button class="uf-btn" data-uf-submit>' + ( direct ? 'Publish' : 'Submit for review' ) + '</button></div>';
 		}
 		ws.innerHTML = html;
+
+		if ( editing ) {
+			wireChatImport( ws.querySelector( '[data-uf-proj-chat]' ), C.project, function () { return ( P && P.chatPrompt ) || C.chatPrompt || ''; }, function ( p ) {
+				P = p;
+				render();
+				status( 'Imported JSON and attached files (' + ( p.attachments ? p.attachments.length : 0 ) + ' media/data files).' );
+			} );
+		}
 
 		var retryAi = mountAi( ws.querySelector( '[data-uf-ai]' ) );
 		var retry = ws.querySelector( '[data-uf-retry]' );

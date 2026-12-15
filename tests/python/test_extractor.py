@@ -716,6 +716,37 @@ class ExtractorWorkerTests(unittest.TestCase):
         self.assertEqual(sub["outputs"], [{"name": "blurred_frame", "unit": None, "to": None}])
         self.assertEqual(sub["parameters"], [{"name": "sigma", "value": 5, "unit": "px", "source_ref": None, "status": "extracted"}])
 
+    def test_merge_with_skeleton_unwraps_wrapped_strings_and_wraps_bare_target(self):
+        skel = {
+            "schema_version": "0.2",
+            "meta": {"title": "Lab 6", "credit": None, "question": None, "headline": None, "short_description": None, "platform": {"mode": "qlabs_sim", "vehicle_count": uw._tracked_null(), "software_stack": ["python"]}, "keywords": []},
+            "goal": {"problem_statement": None, "objectives": [], "success_criteria": []},
+            "environment": {"scenario": None, "map_source": None, "map_file": None, "obstacles": None, "other_agents": None},
+            "sensors": [],
+            "subsystems": [],
+            "connections": [],
+            "data_files": [],
+            "results": {"metrics": [], "media": [], "limitations": [], "future_work": []},
+        }
+        ai = {
+            "schema_version": "0.2",
+            "meta": {
+                "title": {"value": "Activity 6 Bias Study", "source_ref": "p. 1", "status": "extracted"},
+                "question": {"value": "Does bias compensation lower tracking loss?", "source_ref": "p. 1", "status": "extracted"},
+                "short_description": {"value": "Paired QCar 2 study comparing Method A and B.", "source_ref": "p. 1", "status": "extracted"},
+            },
+            "goal": {
+                "problem_statement": {"value": "Steering offset creates steady lateral error.", "source_ref": "p. 1", "status": "extracted"},
+                "success_criteria": [{"metric": "Mean reduction", "target": 0.005, "unit": "m"}],
+            },
+        }
+        merged = uw.merge_with_skeleton(ai, skel)
+        self.assertEqual(merged["meta"]["title"], "Activity 6 Bias Study")
+        self.assertEqual(merged["meta"]["question"], "Does bias compensation lower tracking loss?")
+        self.assertEqual(merged["goal"]["problem_statement"], "Steering offset creates steady lateral error.")
+        self.assertEqual(merged["goal"]["success_criteria"][0]["target"]["value"], 0.005)
+        self.assertEqual(merged["goal"]["success_criteria"][0]["target"]["status"], "extracted")
+
 
 if __name__ == "__main__":
     unittest.main()

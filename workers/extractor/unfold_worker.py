@@ -1874,6 +1874,12 @@ def _deep_merge_prefer_ai(ai_val, skel_val):
         return out
     if isinstance(skel_val, list):
         return ai_val if isinstance(ai_val, list) and len(ai_val) > 0 else copy.deepcopy(skel_val)
+    if isinstance(ai_val, dict):
+        if "value" in ai_val:
+            unwrapped = ai_val.get("value")
+            if isinstance(unwrapped, str) and unwrapped.strip():
+                return unwrapped.strip()
+        return copy.deepcopy(skel_val)
     if ai_val is not None and ai_val != "":
         return ai_val
     return copy.deepcopy(skel_val)
@@ -1909,6 +1915,23 @@ def merge_with_skeleton(ai_data: dict, skeleton: dict, files: list[dict] | None 
 
     objectives = [o for o in (merged["goal"].get("objectives") or []) if isinstance(o, str) and not _is_placeholder_text(o)]
     merged["goal"]["objectives"] = objectives if objectives else copy.deepcopy(skeleton["goal"].get("objectives") or [])
+
+    norm_sc: list[dict] = []
+    for sc in (merged["goal"].get("success_criteria") or []):
+        if isinstance(sc, str) and not _is_placeholder_text(sc):
+            norm_sc.append({"metric": sc.strip(), "target": _tracked_null(), "unit": None})
+        elif isinstance(sc, dict) and str(sc.get("metric") or "").strip():
+            tgt = sc.get("target")
+            if isinstance(tgt, (int, float)) and not isinstance(tgt, bool):
+                tgt_obj = {"value": tgt, "source_ref": None, "status": "extracted"}
+            else:
+                tgt_obj = _deep_merge_prefer_ai(tgt, _tracked_null())
+            norm_sc.append({
+                "metric": str(sc["metric"]).strip(),
+                "target": tgt_obj,
+                "unit": sc.get("unit") if isinstance(sc.get("unit"), str) and sc.get("unit").strip() else None,
+            })
+    merged["goal"]["success_criteria"] = norm_sc if norm_sc else copy.deepcopy(skeleton["goal"].get("success_criteria") or [])
 
     plat = merged["meta"].get("platform") or {}
     if plat.get("mode") not in _VALID_MODES:

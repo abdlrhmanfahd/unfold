@@ -269,6 +269,12 @@
 .uf-chat-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 12px; }
 .uf-chat-sub { font-size: .86rem; margin: 0 !important; max-width: 60ch; }
 .uf-chat-links { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.uf-chat-upload { cursor: pointer; }
+.uf-chat-summary { font-weight: 700; font-size: .92rem; cursor: pointer; color: var(--uf-ink); list-style: none; }
+.uf-chat-summary::-webkit-details-marker { display: none; }
+.uf-chat-summary::before { content: '▸ '; color: var(--uf-accent); }
+.uf-chat-import[open] .uf-chat-summary::before { content: '▾ '; }
+.uf-chat-import--proj { margin: 0 0 var(--uf-s4); }
 .uf-chat-json { width: 100%; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .82rem; padding: 10px 12px; border: 1px solid var(--uf-line-2); border-radius: 9px; resize: vertical; background: var(--uf-soft); color: var(--uf-ink); }
 
 /* Live extraction progress */

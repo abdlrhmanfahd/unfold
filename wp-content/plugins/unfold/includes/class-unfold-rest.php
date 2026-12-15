@@ -118,8 +118,10 @@ class Unfold_Rest {
 	}
 
 	public static function upload_complete( WP_REST_Request $r ) {
-		$ai = self::extract_ai_param( $r );
-		$id = Unfold_Workflow::finish_upload( $r['uid'], absint( $r['project'] ?? 0 ), $ai );
+		$body = $r->get_json_params();
+		$skip = ! empty( $body['skip_extract'] ) || ! empty( $r['skip_extract'] );
+		$ai   = $skip ? null : self::extract_ai_param( $r );
+		$id   = Unfold_Workflow::finish_upload( $r['uid'], absint( $r['project'] ?? 0 ), $ai, $skip );
 		return is_wp_error( $id ) ? $id : self::project_payload( $id );
 	}
 
@@ -166,6 +168,7 @@ class Unfold_Rest {
 			'url'        => 'approved' === Unfold_Workflow::state( $id ) ? get_permalink( $id ) : null,
 			'attachments' => array_keys( Unfold_Render::attachments( $id ) ),
 			'media_notes' => is_array( $data ) ? (object) Unfold_Workflow::media_notes( $id, $data ) : (object) array(),
+			'chatPrompt'  => Unfold_Workflow::chat_extraction_prompt( $id ),
 			// File names from the ZIP, offered as suggestions in file fields.
 			'files'      => array_values( array_unique( array_map( static function ( $f ) { return wp_basename( $f['path'] ); }, array_filter( $man['files'] ?? array(), static function ( $f ) { return empty( $f['blocked'] ); } ) ) ) ),
 		);
