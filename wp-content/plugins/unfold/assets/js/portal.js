@@ -506,9 +506,11 @@
 			var raw = jsonEl.value.trim();
 			statusEl.classList.remove( 'is-ok', 'is-bad' );
 			if ( ! raw ) {
-				statusEl.textContent = 'Waiting for JSON…';
+				statusEl.textContent = '';
+				statusEl.hidden = true;
 				return;
 			}
+			statusEl.hidden = false;
 			var cleaned = raw.replace( /^```(?:json)?\s*/i, '' ).replace( /\s*```$/i, '' ).trim();
 			var parsed = null;
 			try { parsed = JSON.parse( cleaned ); } catch {
@@ -521,15 +523,29 @@
 				var subs = Array.isArray( parsed.subsystems ) ? parsed.subsystems.length : 0;
 				var sims = Array.isArray( parsed.subsystems ) ? parsed.subsystems.filter( function ( x ) { return x && x.sim && x.sim.template; } ).length : 0;
 				statusEl.classList.add( 'is-ok' );
-				statusEl.textContent = '✓ Valid JSON · ' + subs + ' subsystem' + ( subs === 1 ? '' : 's' ) + ' · ' + sims + ' simulation' + ( sims === 1 ? '' : 's' );
+				statusEl.textContent = '✓ Ready · ' + subs + ' subsystem' + ( subs === 1 ? '' : 's' ) + ' · ' + sims + ' simulation' + ( sims === 1 ? '' : 's' );
 			} else {
 				statusEl.classList.add( 'is-bad' );
-				statusEl.textContent = 'Invalid JSON — make sure you copied the full { … } reply.';
+				statusEl.textContent = 'Incomplete JSON — copy the full { … } reply.';
 			}
 		}
 
 		if ( copyBtn ) {
 			copyBtn.addEventListener( 'click', function () { copyPrompt(); } );
+		}
+		var openBtn = chatBox.querySelector( '[data-uf-copy-open]' );
+		var pickBtns = chatBox.querySelectorAll( '[data-uf-ai-pick]' );
+		if ( pickBtns.length && openBtn ) {
+			var AI_NAMES = { chatgpt: 'ChatGPT', claude: 'Claude', gemini: 'Gemini' };
+			pickBtns.forEach( function ( pb ) {
+				pb.addEventListener( 'click', function () {
+					var id = pb.getAttribute( 'data-uf-ai-pick' ) || 'chatgpt';
+					var url = pb.getAttribute( 'data-uf-url' ) || ( C.chatLinks && C.chatLinks[ id ] ) || '';
+					pickBtns.forEach( function ( x ) { x.classList.toggle( 'is-active', x === pb ); } );
+					if ( url ) openBtn.setAttribute( 'data-uf-copy-open', url );
+					openBtn.textContent = 'Copy prompt & open ' + ( AI_NAMES[ id ] || 'AI' ) + ' ↗';
+				} );
+			} );
 		}
 		if ( dlBtn ) {
 			dlBtn.addEventListener( 'click', function () {
@@ -664,7 +680,7 @@
 	var ws = document.getElementById( 'uf-workspace' );
 	if ( ! ws || ! C.project ) return;
 
-	var P = null, form = null, dirty = false, dirtyWhileSaving = false, saving = null, pollT = null, saveT = null, tickT = null;
+	var P = null, form = null, dirty = false, dirtyWhileSaving = false, manualEmpty = false, saving = null, pollT = null, saveT = null, tickT = null;
 
 	function load() { return api( 'GET', '/projects/' + C.project ).then( function ( p ) { P = p; render(); } ); }
 	function schedulePoll( ms ) {
@@ -738,8 +754,62 @@
 			html += '<div class="uf-alert uf-alert--warn" role="status"><strong>Your instructor returned the project with notes:</strong><br>' + esc( P.review.note ) + '</div>';
 		}
 
+		function buildProjectChatCard( isEmpty, metaLine ) {
+			var chatLinks = C.chatLinks || {};
+			var uChat = esc( chatLinks.chatgpt || 'https://chatgpt.com/' );
+			var uClaude = esc( chatLinks.claude || 'https://claude.ai/' );
+			var uGemini = esc( chatLinks.gemini || 'https://gemini.google.com/' );
+			var body = '<div class="uf-chat-step-row">'
+					+ '<div class="uf-chat-step-title"><span class="uf-gemini-num">1</span><div><strong>Open your AI chat with the project prompt</strong><small>Includes your uploaded PNG figures, CSV column headers, and QCar 2 simulation templates. Attach your PDF report in the chat.</small></div></div>'
+					+ '<div class="uf-ai-bar">'
+						+ '<div class="uf-ai-seg" role="group" aria-label="Choose AI chat">'
+							+ '<button type="button" class="is-active" data-uf-ai-pick="chatgpt" data-uf-url="' + uChat + '">ChatGPT</button>'
+							+ '<button type="button" data-uf-ai-pick="claude" data-uf-url="' + uClaude + '">Claude</button>'
+							+ '<button type="button" data-uf-ai-pick="gemini" data-uf-url="' + uGemini + '">Gemini</button>'
+						+ '</div>'
+						+ '<button type="button" class="uf-btn" data-uf-copy-open="' + uChat + '">Copy prompt &amp; open ChatGPT ↗</button>'
+						+ '<span class="uf-link-row">'
+							+ '<button type="button" class="uf-link-btn" data-uf-copy-prompt>Copy only</button>'
+							+ '<span aria-hidden="true">·</span>'
+							+ '<button type="button" class="uf-link-btn" data-uf-download-prompt>Download .txt</button>'
+						+ '</span>'
+					+ '</div>'
+					+ '<p class="uf-ai-msg" data-uf-copy-msg aria-live="polite"></p>'
+				+ '</div>'
+				+ '<div class="uf-chat-divider"></div>'
+				+ '<div class="uf-chat-step-row">'
+					+ '<div class="uf-chat-step-title"><span class="uf-gemini-num">2</span><div><strong>Paste the JSON reply</strong><small>Your figures, CSVs, and simulations attach automatically.</small></div></div>'
+					+ '<div>'
+						+ '<div class="uf-chat-json-head"><span>JSON output</span>'
+							+ '<span class="uf-link-row"><button type="button" class="uf-link-btn" data-uf-paste-json>Paste</button><span aria-hidden="true">·</span>'
+							+ '<label class="uf-link-btn uf-chat-upload"><input type="file" accept=".json,application/json" data-uf-json-file class="screen-reader-text">Load .json</label></span>'
+						+ '</div>'
+						+ '<textarea class="uf-chat-json" data-uf-chat-json rows="4" aria-label="Paste JSON reply" placeholder="{ &quot;schema_version&quot;: &quot;0.2&quot;, ... }"></textarea>'
+					+ '</div>'
+					+ '<div class="uf-chat-submit">'
+						+ '<button type="button" class="uf-btn" data-uf-import-json>Import &amp; attach files →</button>'
+						+ '<span class="uf-json-status" data-uf-json-status aria-live="polite" hidden></span>'
+					+ '</div>'
+				+ '</div>'
+				+ '<div class="uf-alert uf-alert--error" data-uf-chat-error role="alert" hidden></div>';
+			if ( isEmpty ) {
+				return '<div class="uf-chat-import uf-chat-card uf-chat-import--proj" data-uf-proj-chat>'
+					+ '<div class="uf-chat-card-head"><h2 class="uf-h3">Finish importing with your AI subscription</h2>' + metaLine + '</div>'
+					+ body
+					+ '<div class="uf-chat-footer"><button type="button" class="uf-link-btn" data-uf-show-manual>Or fill the form manually instead</button></div>'
+					+ '</div>';
+			}
+			return '<details class="uf-chat-import uf-chat-import--proj" data-uf-proj-chat>'
+				+ '<summary class="uf-chat-summary">Re-import or update from AI chat JSON</summary>'
+				+ '<div style="margin-top:12px">' + body + '</div>'
+				+ '</details>';
+		}
+
 		var editing = ( s === 'review' || s === 'changes' ) && P.editable;
-		if ( editing ) {
+		var showForm = editing && ( !! P.data || manualEmpty );
+		if ( editing && ! showForm ) {
+			html += buildProjectChatCard( true, filesLine );
+		} else if ( editing ) {
 			var revPick = '';
 			if ( ! direct && Array.isArray( P.reviewers ) && P.reviewers.length ) {
 				revPick = '<label class="uf-reviewer-pick"><span>Instructor</span><select data-uf-reviewer>'
@@ -749,28 +819,9 @@
 					} ).join( '' )
 					+ '</select></label>';
 			}
-			var openByDefault = ! P.data;
-			var chatLinks = C.chatLinks || {};
-			var projChat = '<details class="uf-chat-import uf-chat-import--proj" data-uf-proj-chat' + ( openByDefault ? ' open' : '' ) + '>'
-				+ '<summary class="uf-chat-summary">' + ( openByDefault ? 'Step 2 &amp; 3: Copy Project Prompt &amp; Paste AI Chat JSON (Attaches uploaded images, CSVs &amp; simulations)' : 'Replace / Import via ChatGPT Plus / Claude Pro / Gemini JSON' ) + '</summary>'
-				+ '<div class="uf-chat-head" style="margin-top:10px">'
-					.concat( '<div><p class="uf-muted uf-chat-sub">Your uploaded ZIP files, PNG figures, CSV columns, and QCar 2 simulation templates are already embedded in this prompt. Copy &amp; open your AI chat, attach your PDF report, and paste the JSON reply below.</p></div>' )
-					.concat( '<div class="uf-chat-links"><button type="button" class="uf-btn" data-uf-copy-open="' + esc( chatLinks.chatgpt || 'https://chatgpt.com/' ) + '">Copy &amp; Open ChatGPT ↗</button>' )
-					.concat( '<button type="button" class="uf-btn" data-uf-copy-open="' + esc( chatLinks.claude || 'https://claude.ai/' ) + '">Copy &amp; Open Claude ↗</button>' )
-					.concat( '<button type="button" class="uf-btn" data-uf-copy-open="' + esc( chatLinks.gemini || 'https://gemini.google.com/' ) + '">Copy &amp; Open Gemini ↗</button>' )
-					.concat( '<button type="button" class="uf-btn uf-btn--ghost" data-uf-copy-prompt>Copy Prompt Only</button>' )
-					.concat( '<button type="button" class="uf-btn uf-btn--ghost" data-uf-download-prompt>Download Prompt (.txt)</button></div></div>' )
-				+ '<p class="uf-ai-msg" data-uf-copy-msg aria-live="polite"></p>'
-				+ '<div class="uf-chat-json-head"><span class="uf-json-status" data-uf-json-status aria-live="polite">Waiting for JSON…</span>'
-					.concat( '<span class="uf-chat-links"><button type="button" class="uf-btn uf-btn--ghost uf-btn--sm" data-uf-paste-json>Paste from Clipboard</button>' )
-					.concat( '<label class="uf-btn uf-btn--ghost uf-btn--sm uf-chat-upload"><input type="file" accept=".json,application/json" data-uf-json-file class="screen-reader-text">Load .json file</label></span></div>' )
-				+ '<textarea class="uf-chat-json" data-uf-chat-json rows="5" aria-label="Paste JSON reply" placeholder="{ &quot;schema_version&quot;: &quot;0.2&quot;, ... }"></textarea>'
-				+ '<div class="uf-actions" style="margin-top:8px"><button type="button" class="uf-btn" data-uf-import-json>Import JSON &amp; Attach Files →</button></div>'
-				+ '<div class="uf-alert uf-alert--error" data-uf-chat-error role="alert" hidden></div>'
-				+ '</details>';
 			html += '<div class="uf-editor-intro"><div><h2 class="uf-h3">Check what Unfold found</h2><p class="uf-muted">Everything below was read from your report. Fix anything wrong, fill in what is missing, and mark each number <strong>✓ Confirmed</strong> once you have checked it. Values that do not exist in your project can be marked <em>Doesn’t apply</em>. Never guess a number.</p>' + filesLine + '</div>'
 				+ '<div class="uf-editor-meter" data-uf-meter></div></div>'
-				+ projChat
+				+ buildProjectChatCard( false, filesLine )
 				+ '<div class="uf-errors" data-uf-errors></div>'
 				+ mediaNotes()
 				+ '<div class="uf-form-host" data-uf-form></div>'
@@ -783,8 +834,16 @@
 		ws.innerHTML = html;
 
 		if ( editing ) {
+			var manualBtn = ws.querySelector( '[data-uf-show-manual]' );
+			if ( manualBtn ) {
+				manualBtn.addEventListener( 'click', function () {
+					manualEmpty = true;
+					render();
+				} );
+			}
 			wireChatImport( ws.querySelector( '[data-uf-proj-chat]' ), C.project, function () { return ( P && P.chatPrompt ) || C.chatPrompt || ''; }, function ( p ) {
 				P = p;
+				manualEmpty = false;
 				render();
 				status( 'Imported JSON and attached files (' + ( p.attachments ? p.attachments.length : 0 ) + ' media/data files).' );
 			} );
@@ -810,7 +869,7 @@
 			} );
 		} );
 
-		if ( editing ) mountEditor();
+		if ( showForm ) mountEditor();
 	}
 
 	function previewUrl() { return C.workspace + ( C.workspace.indexOf( '?' ) === -1 ? '?' : '&' ) + 'project=' + C.project + '&preview=1'; }
