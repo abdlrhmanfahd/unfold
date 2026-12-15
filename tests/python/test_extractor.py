@@ -630,7 +630,7 @@ class ExtractorWorkerTests(unittest.TestCase):
         client = uw.LLMClient(
             "openai_compat",
             model="openai/gpt-oss-120b",
-            api_key="gsk_demo_key_1234",
+            api_key="demo-openai-key-1234",
             base_url="https://api.groq.com/openai/v1",
         )
         self.assertTrue(client._is_tight_tpm_openai())
@@ -657,6 +657,29 @@ class ExtractorWorkerTests(unittest.TestCase):
             len(post.call_args_list[2].kwargs["json"]["messages"][1]["content"]),
             len(post.call_args_list[0].kwargs["json"]["messages"][1]["content"]),
         )
+
+    def test_build_context_skips_reference_papers_and_prioritizes_project_docs(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("proj/report.docx", b"stub")
+            z.writestr("proj/reference/papers/P1_paper.pdf", b"%PDF-1.4\nBT /F1 12 Tf (Reciprocal Collision Avoidance Paper Abstract) Tj ET")
+            z.writestr("proj/reference/old/legacy.py", "def old_helper():\n    return 1\n")
+            z.writestr("proj/START_HERE.md", "# Team 08 Warehouse Forklift\nAutonomous QCar 2 forklift project.\n")
+            z.writestr("proj/code/f10_brain.py", "def decide_motion():\n    return 'go'\n")
+        buf.seek(0)
+        with zipfile.ZipFile(buf) as z:
+            files = [
+                {"path": "proj/report.docx", "size": 4, "kind": "report"},
+                {"path": "proj/reference/papers/P1_paper.pdf", "size": 80, "kind": "report"},
+                {"path": "proj/reference/old/legacy.py", "size": 30, "kind": "code"},
+                {"path": "proj/START_HERE.md", "size": 80, "kind": "other"},
+                {"path": "proj/code/f10_brain.py", "size": 40, "kind": "code"},
+            ]
+            ctx = uw.build_context(z, files, "proj/report.docx", max_chars=9_000)
+        self.assertNotIn("Reciprocal Collision Avoidance Paper Abstract", ctx)
+        self.assertIn("Team 08 Warehouse Forklift", ctx)
+        self.assertIn("def decide_motion()", ctx)
+        self.assertNotIn("def old_helper()", ctx)
 
 
 if __name__ == "__main__":

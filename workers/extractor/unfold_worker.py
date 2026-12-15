@@ -50,6 +50,7 @@ DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-4-6"
 _MODEL_ID_RE = re.compile(r"^[A-Za-z0-9._:\-/]{1,128}$")
 
 _THINKING_MODEL_RE = re.compile(r"(?:^|/)(?:qwen3|deepseek-r1|qwq|gpt-oss|phi4-reasoning|cogito)", re.I)
+_REFERENCE_PATH_RE = re.compile(r"(?:^|/)(?:reference|references|papers|literature|reading|citations|third_party|vendor)/", re.I)
 
 
 def _is_thinking_model(model: str) -> bool:
@@ -380,33 +381,42 @@ def build_context(z: zipfile.ZipFile, files: list[dict], report: str | None, max
 
     readable = {f["path"]: f for f in files if not f.get("blocked")}
 
-    # Extra PDF / DOCX documents besides the primary report (appendices, slides, design docs).
-    extra_docs = [
-        (p, f) for p, f in readable.items()
-        if p != report and p.lower().endswith((".pdf", ".docx")) and f["size"] <= MAX_PDF_BYTES
-    ]
+    def _add_extra_docs() -> None:
+        # Extra PDF / DOCX documents besides the primary report, skipping reference papers/literature.
+        extra_docs = [
+            (p, f) for p, f in readable.items()
+            if p != report
+            and not _REFERENCE_PATH_RE.search(p)
+            and p.lower().endswith((".pdf", ".docx"))
+            and f["size"] <= MAX_PDF_BYTES
+        ]
 
-    def _doc_priority(item: tuple[str, dict]) -> tuple[int, str]:
-        low = item[0].lower()
-        score = 0
-        if any(k in low for k in ("report", "result", "appendix", "slide", "summary", "design", "analysis", "final", "problem", "method")):
-            score -= 20
-        if any(k in low for k in ("template", "rubric", "blank")):
-            score += 20
-        return (score, low)
+        def _doc_priority(item: tuple[str, dict]) -> tuple[int, str]:
+            low = item[0].lower()
+            score = 0
+            if any(k in low for k in ("report", "result", "appendix", "slide", "summary", "design", "analysis", "final", "problem", "method")):
+                score -= 20
+            if any(k in low for k in ("template", "rubric", "blank")):
+                score += 20
+            return (score, low)
 
-    added_docs = 0
-    for path, _f in sorted(extra_docs, key=_doc_priority):
-        try:
-            raw_doc = _read_zip_limited(z, path, MAX_PDF_BYTES)
-            doc_txt = pdf_text(raw_doc, max_chars=12_000) if path.lower().endswith(".pdf") else docx_text(raw_doc)[:12_000]
-        except Exception:  # noqa: BLE001
-            doc_txt = ""
-        if doc_txt and add(path, doc_txt):
-            added_docs += 1
-        if added_docs >= 4:
-            break
+        doc_cap = 3_000 if max_chars <= 16_000 else 12_000
+        added_docs = 0
+        for path, _f in sorted(extra_docs, key=_doc_priority):
+            try:
+                raw_doc = _read_zip_limited(z, path, MAX_PDF_BYTES)
+                doc_txt = pdf_text(raw_doc, max_chars=doc_cap) if path.lower().endswith(".pdf") else docx_text(raw_doc)[:doc_cap]
+            except Exception:  # noqa: BLE001
+                doc_txt = ""
+            if doc_txt and add(path, doc_txt):
+                added_docs += 1
+            if added_docs >= 4:
+                break
 
+    if max_chars > 16_000:
+        _add_extra_docs()
+
+    doc_items = []
     for path, f in readable.items():
         name = PurePosixPath(path).name.lower()
         if path == report:
@@ -414,10 +424,23 @@ def build_context(z: zipfile.ZipFile, files: list[dict], report: str | None, max
         if ((name.startswith("readme") or name.endswith(".md")) and f["size"] < 40_000) or (
             name.endswith(".json") and f["size"] < 16_000 and any(k in name for k in ("config", "calibration", "result", "analysis", "metric"))
         ):
-            try:
-                add(path, _read_zip_limited(z, path, 64_000).decode("utf-8", "replace"))
-            except Exception:  # noqa: BLE001
-                pass
+            doc_items.append((path, f))
+
+    def _md_priority(item: tuple[str, dict]) -> tuple[int, int, str]:
+        p_str = item[0]
+        name = PurePosixPath(p_str).name.lower()
+        ref_pen = 1 if _REFERENCE_PATH_RE.search(p_str) else 0
+        key_boost = 0 if any(k in name for k in ("start_here", "context", "readme", "requirement", "progress", "change")) else 1
+        return (ref_pen, key_boost, p_str.lower())
+
+    for path, _f in sorted(doc_items, key=_md_priority):
+        try:
+            text_val = _read_zip_limited(z, path, 64_000).decode("utf-8", "replace")
+            if max_chars <= 16_000 and len(text_val) > 2500:
+                text_val = text_val[:2500] + "\n...[truncated]..."
+            add(path, text_val)
+        except Exception:  # noqa: BLE001
+            pass
 
     csv_paths = [p for p in readable if p.lower().endswith((".csv", ".tsv"))]
 
@@ -444,14 +467,19 @@ def build_context(z: zipfile.ZipFile, files: list[dict], report: str | None, max
             break
 
     code_paths = [p for p, f in readable.items() if f["kind"] == "code" and p.lower().endswith((".py", ".m")) and f["size"] < 200_000]
-    runtime_paths = [p for p in code_paths if not _HELPER_CODE_RE.search(p)] or code_paths
+    non_ref_code = [p for p in code_paths if not _REFERENCE_PATH_RE.search(p)] or code_paths
+    runtime_paths = [p for p in non_ref_code if not _HELPER_CODE_RE.search(p)] or non_ref_code
+    code_lines_cap = 45 if max_chars <= 16_000 else 120
     for path in runtime_paths:
         try:
-            lines = _read_zip_limited(z, path, MAX_TEXT_BYTES).decode("utf-8", "replace").splitlines()[:120]
+            lines = _read_zip_limited(z, path, MAX_TEXT_BYTES).decode("utf-8", "replace").splitlines()[:code_lines_cap]
         except Exception:  # noqa: BLE001
             continue
         if not add(path, f"first {len(lines)} lines:\n" + "\n".join(lines)):
             break
+
+    if max_chars <= 16_000:
+        _add_extra_docs()
 
     return "".join(parts)
 

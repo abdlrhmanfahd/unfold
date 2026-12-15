@@ -579,6 +579,8 @@ class Unfold_Workflow {
 			$score += preg_match( '/report/', $n ) ? 40 : 0;
 			$score += preg_match( '/team|group|final|project|problem/', $n ) ? 15 : 0;
 			$score -= preg_match( '/requirement|template|guide|instruction|activity|rubric|lab_guide|weekly|brief/', $n ) ? 50 : 0;
+			$score -= preg_match( '#(^|/)(reference|references|papers|literature|reading|citations|vendor|third_party|archive|old)/#', $n ) ? 80 : 0;
+			$score -= preg_match( '/et_al|et-al|arxiv|ieee/', $n ) ? 40 : 0;
 			$score += '.pdf' === substr( $n, -4 ) ? 8 : 0;   // PDFs keep figures and page numbers.
 			$score += preg_match( '#(^|/)report/#', $n ) ? 6 : 0;
 			$score += min( 10, $f['size'] / 200000 );
