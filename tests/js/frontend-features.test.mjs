@@ -162,6 +162,23 @@ test( 'Portal live extraction progress helper reflects real backend stages and s
 	const studSteps = api.stepper( 'submitted', false );
 	assert.equal( instSteps.includes( 'Instructor review' ), false );
 	assert.equal( studSteps.includes( 'Instructor review' ), true );
+
+	assert.ok( typeof api.buildChatPrefillUrl === 'function' );
+	const gpt = api.buildChatPrefillUrl( 'chatgpt', 'https://chatgpt.com/', 'Extract project JSON' );
+	assert.equal( gpt.prefilled, true );
+	assert.equal( gpt.url, 'https://chatgpt.com/?q=Extract%20project%20JSON' );
+
+	const claude = api.buildChatPrefillUrl( 'claude', 'https://claude.ai/', 'Extract project JSON' );
+	assert.equal( claude.prefilled, true );
+	assert.equal( claude.url, 'https://claude.ai/new?q=Extract%20project%20JSON' );
+
+	const gem = api.buildChatPrefillUrl( 'gemini', 'https://gemini.google.com/', 'Extract project JSON' );
+	assert.equal( gem.prefilled, false );
+	assert.equal( gem.url, 'https://gemini.google.com/' );
+
+	const tooLong = api.buildChatPrefillUrl( 'chatgpt', 'https://chatgpt.com/', 'x'.repeat( 8000 ) );
+	assert.equal( tooLong.prefilled, false );
+	assert.equal( tooLong.url, 'https://chatgpt.com/' );
 } );
 
 test( 'Simulation templates validate path_follow and speed_loop physics checks', () => {

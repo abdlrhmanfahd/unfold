@@ -47,7 +47,31 @@
 			return '<li class="' + cls + '"' + ( i === cur ? ' aria-current="step"' : '' ) + '><span class="uf-step-dot">' + ( i < cur ? '✓' : i + 1 ) + '</span><span>' + esc( s[ 1 ] ) + '</span></li>';
 		} ).join( '' ) + '</ol>';
 	}
-	window.UnfoldPortalHelpers = { formatExtractProgress: formatExtractProgress, stepper: stepper };
+	function buildChatPrefillUrl( id, baseUrl, promptText ) {
+		var clean = String( baseUrl || '' ).trim();
+		var defaults = {
+			chatgpt: 'https://chatgpt.com/',
+			claude: 'https://claude.ai/new',
+			perplexity: 'https://www.perplexity.ai/search/new',
+			grok: 'https://grok.com/',
+			gemini: 'https://gemini.google.com/app',
+		};
+		if ( ! clean ) clean = defaults[ id ] || defaults.chatgpt;
+		if ( id === 'gemini' || clean.indexOf( 'gemini.google.com' ) !== -1 ) {
+			return { url: clean, prefilled: false };
+		}
+		if ( id === 'claude' && /^https:\/\/claude\.ai\/?$/i.test( clean ) ) {
+			clean = 'https://claude.ai/new';
+		}
+		var sep = clean.indexOf( '?' ) === -1 ? '?q=' : '&q=';
+		var full = clean + sep + encodeURIComponent( String( promptText || '' ) );
+		if ( full.length > 7500 ) {
+			return { url: clean, prefilled: false };
+		}
+		return { url: full, prefilled: true };
+	}
+
+	window.UnfoldPortalHelpers = { formatExtractProgress: formatExtractProgress, stepper: stepper, buildChatPrefillUrl: buildChatPrefillUrl };
 
 	var C = window.UNFOLD_PORTAL;
 
@@ -535,15 +559,16 @@
 		}
 		var openBtn = chatBox.querySelector( '[data-uf-copy-open]' );
 		var pickBtns = chatBox.querySelectorAll( '[data-uf-ai-pick]' );
+		var AI_NAMES = { chatgpt: 'ChatGPT', claude: 'Claude', gemini: 'Gemini' };
+		var activePick = ( chatBox.querySelector( '[data-uf-ai-pick].is-active' ) && chatBox.querySelector( '[data-uf-ai-pick].is-active' ).getAttribute( 'data-uf-ai-pick' ) ) || 'chatgpt';
 		if ( pickBtns.length && openBtn ) {
-			var AI_NAMES = { chatgpt: 'ChatGPT', claude: 'Claude', gemini: 'Gemini' };
 			pickBtns.forEach( function ( pb ) {
 				pb.addEventListener( 'click', function () {
-					var id = pb.getAttribute( 'data-uf-ai-pick' ) || 'chatgpt';
-					var url = pb.getAttribute( 'data-uf-url' ) || ( C.chatLinks && C.chatLinks[ id ] ) || '';
+					activePick = pb.getAttribute( 'data-uf-ai-pick' ) || 'chatgpt';
+					var url = pb.getAttribute( 'data-uf-url' ) || ( C.chatLinks && C.chatLinks[ activePick ] ) || '';
 					pickBtns.forEach( function ( x ) { x.classList.toggle( 'is-active', x === pb ); } );
 					if ( url ) openBtn.setAttribute( 'data-uf-copy-open', url );
-					openBtn.textContent = 'Copy prompt & open ' + ( AI_NAMES[ id ] || 'AI' ) + ' ↗';
+					openBtn.textContent = 'Open in ' + ( AI_NAMES[ activePick ] || 'AI' ) + ' ↗';
 				} );
 			} );
 		}
@@ -565,9 +590,18 @@
 		}
 		chatBox.querySelectorAll( '[data-uf-copy-open]' ).forEach( function ( btn ) {
 			btn.addEventListener( 'click', function () {
-				var url = btn.getAttribute( 'data-uf-copy-open' );
-				copyPrompt();
-				if ( url ) window.open( url, '_blank', 'noopener,noreferrer' );
+				var baseUrl = btn.getAttribute( 'data-uf-copy-open' ) || '';
+				var promptText = getPrompt ? ( getPrompt() || '' ) : ( C.chatPrompt || '' );
+				var label = AI_NAMES[ activePick ] || 'AI';
+				var res = buildChatPrefillUrl( activePick, baseUrl, promptText );
+				copyPrompt( function () {
+					if ( copyMsg ) {
+						copyMsg.textContent = res.prefilled
+							? ( 'Opened ' + label + ' with your prompt pre-filled (and copied as backup). Attach your PDF report and send.' )
+							: ( 'Prompt copied! Press Ctrl+V in ' + label + ' and attach your PDF report.' );
+					}
+				} );
+				if ( res.url ) window.open( res.url, '_blank', 'noopener,noreferrer' );
 			} );
 		} );
 		if ( pasteBtn && jsonEl ) {
@@ -767,12 +801,9 @@
 							+ '<button type="button" data-uf-ai-pick="claude" data-uf-url="' + uClaude + '">Claude</button>'
 							+ '<button type="button" data-uf-ai-pick="gemini" data-uf-url="' + uGemini + '">Gemini</button>'
 						+ '</div>'
-						+ '<button type="button" class="uf-btn" data-uf-copy-open="' + uChat + '">Copy prompt &amp; open ChatGPT ↗</button>'
-						+ '<span class="uf-link-row">'
-							+ '<button type="button" class="uf-link-btn" data-uf-copy-prompt>Copy only</button>'
-							+ '<span aria-hidden="true">·</span>'
-							+ '<button type="button" class="uf-link-btn" data-uf-download-prompt>Download .txt</button>'
-						+ '</span>'
+						+ '<button type="button" class="uf-btn" data-uf-copy-open="' + uChat + '">Open in ChatGPT ↗</button>'
+						+ '<button type="button" class="uf-btn uf-btn--ghost" data-uf-copy-prompt>Copy prompt</button>'
+						+ '<span class="uf-link-row"><button type="button" class="uf-link-btn" data-uf-download-prompt>Download .txt</button></span>'
 					+ '</div>'
 					+ '<p class="uf-ai-msg" data-uf-copy-msg aria-live="polite"></p>'
 				+ '</div>'
